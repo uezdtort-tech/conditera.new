@@ -1,0 +1,502 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:../db/custom.db"
+}
+
+// ============ ПОЛЬЗОВАТЕЛИ И РОЛИ ============
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  phone        String?
+  role         String   @default("BUYER") // значение из реестра src/lib/roles.ts (BUYER | CONFECTIONER | ADMIN | ...)
+  city         String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  profile        ConfectionerProfile?
+  products       Product[]
+  orders         Order[]             @relation("BuyerOrders")
+  masterOrders   Order[]             @relation("MasterOrders")
+  cartItems      CartItem[]
+  reviews        Review[]
+  requests       CakeRequest[]
+  messages       Message[]
+  notifications  Notification[]
+  sessions       Session[]
+  sentOffers     RequestOffer[]
+  favorites      Favorite[]
+  payouts        Payout[]
+  disputesOpened Dispute[] @relation("DisputesOpened")
+  orderMedia     OrderMedia[]
+  ledgerActor    FinancialTransaction[]
+  fillings       Filling[]
+
+  @@index([role])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+}
+
+model ConfectionerProfile {
+  id             String  @id @default(cuid())
+  userId         String  @unique
+  user           User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  displayName    String
+  city           String
+  about          String?
+  activityType   String  @default("INDIVIDUAL") // INDIVIDUAL | SELF_EMPLOYED | IP | STUDIO
+  verified       Boolean @default(false)
+  avatarUrl      String?
+  minOrderKopecks Int    @default(0)
+  deliveryRadiusKm Int   @default(10)
+  tariff          String  @default("BASIC") // BASIC | ADVANCED | TOP — сетка docs/domain/financial-model.md §2
+  ratingAvg      Float   @default(0)
+  ratingCount    Int     @default(0)
+  ordersDone     Int     @default(0)
+  // финансовые поля кабинета
+  balanceKopecks Int     @default(0) // доступно к выплате
+  escrowKopecks  Int     @default(0) // обеспеченные средства
+}
+
+// ============ КАТАЛОГ ============
+
+model Category {
+  id       String    @id @default(cuid())
+  slug     String    @unique
+  name     String
+  emoji    String    @default("🎂")
+  sortOrder Int      @default(0)
+  products Product[]
+}
+
+model Product {
+  id             String   @id @default(cuid())
+  confectionerId String
+  confectioner   User     @relation(fields: [confectionerId], references: [id], onDelete: Cascade)
+  categoryId     String
+  category       Category @relation(fields: [categoryId], references: [id])
+  title          String
+  description    String
+  composition    String?
+  allergens      String?
+  priceKopecks   Int
+  priceMaxKopecks Int?
+  weightG        Int?
+  servings       Int?
+  leadTimeDays   Int      @default(2)
+  storage        String?
+  imageUrl       String?
+  imagesJson     String?  // JSON массив URL галереи
+  city           String
+  isActive       Boolean  @default(true)
+  ratingAvg      Float    @default(0)
+  ratingCount    Int      @default(0)
+  ordersCount    Int      @default(0)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  orderItems OrderItem[]
+  cartItems  CartItem[]
+  reviews    Review[]
+  favorites  Favorite[]
+}
+
+// ============ КОРЗИНА ============
+
+model CartItem {
+  id        String  @id @default(cuid())
+  userId    String
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  qty       Int     @default(1)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, productId])
+}
+
+// ============ ЗАКАЗЫ ============
+
+// Статусы: AWAITING_PAYMENT, PAID, ACCEPTED, IN_PRODUCTION, QUALITY_CHECK, READY,
+// HANDOVER_PENDING, HANDED_OVER, COMPLETED, CANCELLED, DISPUTED
+model Order {
+  id             String  @id @default(cuid())
+  number         String  @unique
+  buyerId        String
+  buyer          User    @relation("BuyerOrders", fields: [buyerId], references: [id])
+  confectionerId String
+  confectioner   User    @relation("MasterOrders", fields: [confectionerId], references: [id])
+  status         String  @default("AWAITING_PAYMENT")
+  itemsTotalKopecks Int
+  deliveryFeeKopecks Int @default(0)
+  serviceFeeKopecks  Int @default(0)
+  totalKopecks   Int
+  commissionKopecks  Int @default(0)
+  masterPayoutKopecks Int @default(0)
+  deliveryType   String  @default("DELIVERY") // DELIVERY | PICKUP
+  segment        String   @default("B2C") // B2C | B2B — сегмент сделки (finance/config.ts)
+  promoDiscountKopecks       Int @default(0) // скидка промо, копейки
+  promoPlatformShareKopecks  Int @default(0) // компенсация платформы из комиссии
+  address        String?
+  deliveryDate   DateTime?
+  deliverySlot   String?
+  contactName    String?
+  contactPhone   String?
+  comment        String?
+  handoverCode   String?
+  paymentId      String?  // идемпотентный идентификатор платежа
+  requestId      String?  // связь с индивидуальной заявкой
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  items     OrderItem[]
+  events    OrderEvent[]
+  stages    ProductionStage[]
+  review    Review?
+  messages  Message[]
+  media     OrderMedia[]
+  dispute   Dispute?
+
+  @@index([buyerId])
+  @@index([confectionerId])
+}
+
+model OrderItem {
+  id            String  @id @default(cuid())
+  orderId       String
+  order         Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId     String?
+  product       Product? @relation(fields: [productId], references: [id])
+  titleSnapshot String
+  qty           Int
+  priceKopecks  Int
+  isCustom      Boolean @default(false)
+}
+
+model OrderEvent {
+  id        String   @id @default(cuid())
+  orderId   String
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  status    String
+  actorRole String   // BUYER | MASTER | SYSTEM
+  message   String
+  createdAt DateTime @default(now())
+}
+
+model ProductionStage {
+  id        String    @id @default(cuid())
+  orderId   String
+  order     Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  name      String
+  seq       Int
+  status    String    @default("PENDING") // PENDING | DONE
+  doneAt    DateTime?
+}
+
+// ============ КАТАЛОГ НАЧИНОК ============
+// Начинки — отдельная таблица: у одного кондитера может быть 50+ видов,
+// статический список в коде не масштабируется. confectionerId = null —
+// платформенный справочник (доступен всем покупателям в конструкторе),
+// непустой — собственная начинка конкретного кондитера.
+// variantsJson/basesJson — JSON-строки (SQLite не поддерживает списки):
+// варианты выбора («малина / вишня / клубника») и рекомендуемые основы
+// (id из BUILDER_BASES).
+
+model Filling {
+  id            String   @id @default(cuid())
+  name          String   @unique
+  description   String?
+  flavorGroup   String   @default("classic") // id группы вкуса (BUILDER_FLAVOR_GROUPS)
+  variantsJson  String?  // JSON: варианты на выбор, напр. ["Малина","Вишня","Клубника"]
+  basesJson     String?  // JSON: рекомендуемые основы, напр. ["biscuit-vanilla"]
+  composition   String?  // краткий состав: «Бисквит, крем-чиз, ягодное конфи…»
+  technology    String?  // технология приготовления (кратко, по шагам)
+  cardJson      String?  // полная производственная карта: { intro, cardTitle, components[{title,lines[]}], steps[], notes[] } — из «Начинки.xlsx», лист «Полный вариант»
+  priceKopecks  Int      @default(0) // доплата к базовой цене изделия
+  colorCode     String   @default("#e8d9c5") // свотч в конструкторе
+  isActive      Boolean  @default(true)
+  sortOrder     Int      @default(0)
+  confectionerId String?
+  confectioner  User?    @relation(fields: [confectionerId], references: [id], onDelete: Cascade)
+  createdAt     DateTime @default(now())
+
+  @@index([flavorGroup])
+  @@index([confectionerId])
+}
+
+// ============ CAKE BUILDER / ИНДИВИДУАЛЬНЫЕ ЗАЯВКИ ============
+
+model CakeRequest {
+  id          String   @id @default(cuid())
+  buyerId     String
+  buyer       User     @relation(fields: [buyerId], references: [id], onDelete: Cascade)
+  title       String
+  productType String   // ТОРТ | БЕНТО | КАПКЕЙКИ | НАБОР | СЛАДКИЙ_СТОЛ ...
+  occasion    String?
+  eventDate   DateTime?
+  guests      Int?
+  tiers       Int?
+  shape       String?
+  baseFlavor  String?
+  filling     String?
+  coating     String?
+  palette     String?
+  inscription String?
+  decorationsJson String? // JSON: до 5 декоративных элементов
+  allergies   String?
+  budgetMinKopecks Int?
+  budgetMaxKopecks Int?
+  // Оценка конструктора: рассчитывается ТОЛЬКО на сервере по каталогу
+  // builder-options (клиентская цена не доверяется); ориентир для кондитера.
+  estimateKopecks Int?
+  quantity     Int?    // количество изделий для PIECES-типов (капкейки, наборы…)
+  city        String
+  address     String?
+  deliveryType String  @default("DELIVERY")
+  referencesJson  String? // JSON ссылок референсов
+  comment     String?
+  status      String   @default("SENT") // DRAFT | SENT | OFFER_ACCEPTED | CLOSED
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  offers   RequestOffer[]
+  messages Message[]
+
+  @@index([buyerId])
+}
+
+// Предложение кондитера на заявку; принятое предложение — коммерческий snapshot
+model RequestOffer {
+  id             String   @id @default(cuid())
+  requestId      String
+  request        CakeRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  confectionerId String
+  confectioner   User     @relation(fields: [confectionerId], references: [id])
+  priceKopecks   Int
+  message        String
+  terms          String?
+  validUntil     DateTime?
+  status         String   @default("SENT") // SENT | ACCEPTED | DECLINED
+  createdAt      DateTime @default(now())
+
+  @@index([requestId])
+  @@index([confectionerId])
+}
+
+// ============ ЧАТ ============
+
+model Message {
+  id        String   @id @default(cuid())
+  senderId  String
+  sender    User     @relation(fields: [senderId], references: [id])
+  requestId String?
+  request   CakeRequest? @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  orderId   String?
+  order     Order?   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  text      String
+  isSystem  Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([requestId])
+  @@index([orderId])
+}
+
+// ============ ОТЗЫВЫ ============
+
+model Review {
+  id             String   @id @default(cuid())
+  orderId        String   @unique
+  order          Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId      String?
+  product        Product? @relation(fields: [productId], references: [id])
+  confectionerId String
+  buyerId        String
+  buyer          User     @relation(fields: [buyerId], references: [id])
+  taste          Int      // 1..5
+  look           Int
+  accuracy       Int      // соответствие проекту
+  communication  Int
+  timing         Int
+  deliveryScore  Int
+  comment        String
+  createdAt      DateTime @default(now())
+}
+
+// ============ ИЗБРАННОЕ ============
+
+model Favorite {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  productId String
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, productId])
+}
+
+// ============ ФОТОФИКСАЦИЯ ЗАКАЗА ============
+// Виды: REFERENCE (референс покупателя), PROCESS (промежуточное производственное),
+// FINAL_PRODUCT (фактическое фото готового изделия), PACKAGING (упаковка/передача)
+
+model OrderMedia {
+  id        String   @id @default(cuid())
+  orderId   String
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  kind      String   @default("FINAL_PRODUCT")
+  url       String
+  caption   String?
+  authorId  String
+  author    User     @relation(fields: [authorId], references: [id])
+  createdAt DateTime @default(now())
+
+  @@index([orderId])
+}
+
+// ============ СПОРЫ ============
+// Предмет, стороны, таймлайн, сумма под риском, решение и финансовое следствие
+
+model Dispute {
+  id             String   @id @default(cuid())
+  orderId        String   @unique
+  order          Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  openedById     String
+  openedBy       User     @relation("DisputesOpened", fields: [openedById], references: [id])
+  subject        String
+  description    String
+  amountAtRiskKopecks Int
+  status         String   @default("OPEN") // OPEN | RESOLVED_FOR_BUYER | RESOLVED_FOR_SELLER | CLOSED
+  resolution     String?
+  resolvedAt     DateTime?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  events DisputeEvent[]
+}
+
+model DisputeEvent {
+  id       String   @id @default(cuid())
+  disputeId String
+  dispute  Dispute  @relation(fields: [disputeId], references: [id], onDelete: Cascade)
+  actorRole String  // BUYER | MASTER | SYSTEM
+  message  String
+  createdAt DateTime @default(now())
+
+  @@index([disputeId])
+}
+
+// ============ ВЫПЛАТЫ КОНДИТЕРУ ============
+// Статусы: REQUESTED | APPROVED | PROCESSING | PAID | FAILED | CANCELLED
+
+model Payout {
+  id             String   @id @default(cuid())
+  confectionerId String
+  confectioner   User     @relation(fields: [confectionerId], references: [id])
+  amountKopecks  Int
+  status         String   @default("REQUESTED")
+  method         String   @default("BANK_CARD")
+  destination    String?  // маскированные реквизиты получателя
+  idempotencyKey String   @unique
+  processedAt    DateTime?
+  createdAt      DateTime @default(now())
+
+  @@index([confectionerId])
+}
+
+// ============ ФИНАНСОВЫЙ LEDGER (двойная запись) ============
+// Неизменяемый журнал: старые проводки не редактируются, исправление —
+// компенсирующей транзакцией. Баланс пользователя — производное значение.
+
+model FinancialTransaction {
+  id             String   @id @default(cuid())
+  businessType   String   // ORDER_PAYMENT | ORDER_PAYOUT | ORDER_REFUND | DISPUTE_HOLD | PAYOUT | PAYOUT_CANCEL
+  businessId     String
+  status         String   @default("COMPLETED")
+  currency       String   @default("RUB")
+  idempotencyKey String   @unique
+  actorId        String?
+  actor          User?    @relation(fields: [actorId], references: [id])
+  metadata       String   @default("{}") // JSON
+  createdAt      DateTime @default(now())
+
+  entries FinancialLedgerEntry[]
+}
+
+model FinancialLedgerEntry {
+  id             String  @id @default(cuid())
+  transactionId  String
+  transaction    FinancialTransaction @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+  accountCode    String  // BUYER_ESCROW | MASTER_ESCROW | MASTER_BALANCE | PLATFORM_COMMISSION | SERVICE_FEE | BUYER_PAID | EXTERNAL_PAYOUT
+  direction      String  // debit | credit
+  amountKopecks  Int
+  currency       String  @default("RUB")
+  orderId        String?
+  payoutId       String?
+  createdAt      DateTime @default(now())
+
+  @@index([transactionId])
+}
+
+// ============ УВЕДОМЛЕНИЯ (outbox-подобная очередь) ============
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  text      String
+  link      String?
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+}
+
+// ============ ПРОМО / СЕРТИФИКАТЫ / РЕФЕРАЛЫ ============
+// Линии монетизации R2/R6/R9 и промо-механика §7 финансовой модели.
+// Суммы и лимиты валидируются расчётными модулями src/lib/finance/*.
+
+model PromoCode {
+  id             String    @id @default(cuid())
+  code           String    @unique
+  discountType   String    // PERCENT | FIXED
+  discountValue  Int       // проценты (1..100) или копейки
+  maxUses        Int       @default(0) // 0 = без лимита
+  usedCount      Int       @default(0)
+  startsAt       DateTime?
+  expiresAt      DateTime?
+  platformShare  Float     @default(0.5) // доля скидки, компенсируемая платформой
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+}
+
+model GiftCertificate {
+  id             String    @id @default(cuid())
+  code           String    @unique
+  nominalKopecks Int
+  balanceKopecks Int
+  purchasedById  String?
+  activatedAt    DateTime?
+  expiresAt      DateTime?
+  createdAt      DateTime  @default(now())
+}
+
+model Referral {
+  id           String    @id @default(cuid())
+  referrerId   String
+  refereeId    String    @unique
+  bonusKopecks Int       @default(0)
+  status       String    @default("PENDING") // PENDING | PAID | CANCELLED
+  createdAt    DateTime  @default(now())
+}

@@ -1,0 +1,17 @@
+{
+  "cookies": [
+    {
+      "name": "conditera_session",
+      "value": "282383011d18c3a2808a912dc10abf5efee8e2a08774b398fccf2b90b521c976",
+      "domain": "localhost",
+      "path": "/",
+      "expires": 1798569575.933526,
+      "size": 81,
+      "httpOnly": true,
+      "secure": false,
+      "session": false,
+      "sameSite": "Lax"
+    }
+  ],
+  "origins": []
+}

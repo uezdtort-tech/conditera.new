@@ -1,0 +1,296 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-ui-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-display-serif), ui-serif, Georgia, serif;
+  --font-mono: var(--font-geist-mono);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-caramel: var(--caramel);
+  --color-primary-soft: var(--primary-soft);
+  --color-primary-hover: var(--primary-hover);
+  --color-surface-muted: var(--surface-muted);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+/*
+  Conditera / «Уездный кондитер» — визуальный контракт (раздел 12).
+  Основа: молочный/сливочный фон; текст — графит; акцент — ягодный/малиново-винный.
+*/
+:root {
+  --radius: 0.875rem;
+
+  --background: #F7F3EC;          /* сливочный фон */
+  --foreground: #292722;          /* графитовый текст */
+  --card: #FFFEFB;                /* поверхность карточек */
+  --card-foreground: #292722;
+  --popover: #FFFEFB;
+  --popover-foreground: #292722;
+
+  --primary: #8F304F;             /* ягодная основная кнопка */
+  --primary-foreground: #FFFDFB;
+  --primary-hover: #74233E;       /* hover/focus основной кнопки */
+  --primary-soft: #F1E2E6;        /* мягкая ягодная подложка */
+
+  --secondary: #EFE9E0;           /* вторичные спокойные поверхности */
+  --secondary-foreground: #292722;
+  --muted: #EFE9E0;
+  --muted-foreground: #716C64;    /* вторичный текст с достаточным контрастом */
+
+  --accent: #F1E2E6;              /* мягкая подложка для hover-состояний */
+  --accent-foreground: #6E2440;
+  --caramel: #B98762;             /* редкий карамельно-медный акцент */
+
+  --destructive: #A63D42;
+  --success: #34745A;
+  --warning: #A66B23;
+
+  --border: #E5DDD2;
+  --input: #E5DDD2;
+  --ring: #8F304F;
+
+  --chart-1: #8F304F;
+  --chart-2: #B98762;
+  --chart-3: #34745A;
+  --chart-4: #A66B23;
+  --chart-5: #716C64;
+
+  --sidebar: #FFFEFB;
+  --sidebar-foreground: #292722;
+  --sidebar-primary: #8F304F;
+  --sidebar-primary-foreground: #FFFDFB;
+  --sidebar-accent: #F1E2E6;
+  --sidebar-accent-foreground: #6E2440;
+  --sidebar-border: #E5DDD2;
+  --sidebar-ring: #8F304F;
+
+  --surface-muted: #EFE9E0;
+}
+
+.dark {
+  --background: #1C1A17;
+  --foreground: #F0EBE2;
+  --card: #262320;
+  --card-foreground: #F0EBE2;
+  --popover: #262320;
+  --popover-foreground: #F0EBE2;
+
+  --primary: #C2536F;
+  --primary-foreground: #FFFDFB;
+  --primary-hover: #D16A84;
+  --primary-soft: #3A232B;
+
+  --secondary: #2E2A26;
+  --secondary-foreground: #F0EBE2;
+  --muted: #2E2A26;
+  --muted-foreground: #A9A29A;
+
+  --accent: #3A232B;
+  --accent-foreground: #E7C3CD;
+  --caramel: #CB9C77;
+
+  --destructive: #C66A6E;
+  --success: #5E9B80;
+  --warning: #C89049;
+
+  --border: #3A362F;
+  --input: #3A362F;
+  --ring: #C2536F;
+
+  --chart-1: #C2536F;
+  --chart-2: #CB9C77;
+  --chart-3: #5E9B80;
+  --chart-4: #C89049;
+  --chart-5: #A9A29A;
+
+  --sidebar: #262320;
+  --sidebar-foreground: #F0EBE2;
+  --sidebar-primary: #C2536F;
+  --sidebar-primary-foreground: #FFFDFB;
+  --sidebar-accent: #3A232B;
+  --sidebar-accent-foreground: #E7C3CD;
+  --sidebar-border: #3A362F;
+  --sidebar-ring: #C2536F;
+
+  --surface-muted: #2E2A26;
+}
+
+/* ============ ЦВЕТОВЫЕ СХЕМЫ (палитры акцентов) ============
+   Палитра выбирается data-palette на <html>, тема — классом .dark.
+   Дефолт «Ягодная» — базовые переменные :root / .dark, переопределений не требует. */
+
+/* Карамельная */
+[data-palette="caramel"] {
+  --primary: #A26A32;
+  --primary-hover: #85521F;
+  --primary-soft: #F2E7D8;
+  --accent: #F2E7D8;
+  --accent-foreground: #6B4416;
+  --ring: #A26A32;
+  --chart-1: #A26A32;
+  --sidebar-primary: #A26A32;
+  --sidebar-accent: #F2E7D8;
+  --sidebar-accent-foreground: #6B4416;
+  --sidebar-ring: #A26A32;
+}
+.dark[data-palette="caramel"] {
+  --primary: #D19A55;
+  --primary-hover: #E0B16C;
+  --primary-soft: #35291A;
+  --accent: #35291A;
+  --accent-foreground: #EDD5AE;
+  --ring: #D19A55;
+  --chart-1: #D19A55;
+  --sidebar-primary: #D19A55;
+  --sidebar-accent: #35291A;
+  --sidebar-accent-foreground: #EDD5AE;
+  --sidebar-ring: #D19A55;
+}
+
+/* Фисташковая */
+[data-palette="pistachio"] {
+  --primary: #4F7A55;
+  --primary-hover: #3E6343;
+  --primary-soft: #E2ECE0;
+  --accent: #E2ECE0;
+  --accent-foreground: #2F5233;
+  --ring: #4F7A55;
+  --chart-1: #4F7A55;
+  --sidebar-primary: #4F7A55;
+  --sidebar-accent: #E2ECE0;
+  --sidebar-accent-foreground: #2F5233;
+  --sidebar-ring: #4F7A55;
+}
+.dark[data-palette="pistachio"] {
+  --primary: #8FBF8A;
+  --primary-hover: #A3D19E;
+  --primary-soft: #22301F;
+  --accent: #22301F;
+  --accent-foreground: #CBE5C6;
+  --ring: #8FBF8A;
+  --chart-1: #8FBF8A;
+  --sidebar-primary: #8FBF8A;
+  --sidebar-accent: #22301F;
+  --sidebar-accent-foreground: #CBE5C6;
+  --sidebar-ring: #8FBF8A;
+}
+
+/* Шоколадная */
+[data-palette="chocolate"] {
+  --primary: #5C4232;
+  --primary-hover: #47311F;
+  --primary-soft: #EBE0D6;
+  --accent: #EBE0D6;
+  --accent-foreground: #3D2A1C;
+  --ring: #5C4232;
+  --chart-1: #5C4232;
+  --sidebar-primary: #5C4232;
+  --sidebar-accent: #EBE0D6;
+  --sidebar-accent-foreground: #3D2A1C;
+  --sidebar-ring: #5C4232;
+}
+.dark[data-palette="chocolate"] {
+  --primary: #B08D74;
+  --primary-hover: #C2A389;
+  --primary-soft: #2E231C;
+  --accent: #2E231C;
+  --accent-foreground: #E8D3BF;
+  --ring: #B08D74;
+  --chart-1: #B08D74;
+  --sidebar-primary: #B08D74;
+  --sidebar-accent: #2E231C;
+  --sidebar-accent-foreground: #E8D3BF;
+  --sidebar-ring: #B08D74;
+}
+
+/* Скроллбар следует за темой */
+.dark .scrollbar-thin::-webkit-scrollbar-thumb {
+  background: #3A362F;
+}
+.dark .scrollbar-thin::-webkit-scrollbar-thumb:hover {
+  background: #4A453D;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    scroll-behavior: smooth;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-family: var(--font-ui-sans), ui-sans-serif, system-ui, sans-serif;
+  }
+}
+
+/* Редакционный заголовок бренда */
+.font-display {
+  font-family: var(--font-display-serif), ui-serif, Georgia, serif;
+  letter-spacing: -0.01em;
+}
+
+/* Аккуратный скроллбар для длинных списков */
+.scrollbar-thin::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.scrollbar-thin::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scrollbar-thin::-webkit-scrollbar-thumb {
+  background: #D8CFC2;
+  border-radius: 8px;
+}
+.scrollbar-thin::-webkit-scrollbar-thumb:hover {
+  background: #C4B8A7;
+}
+
+/* Фокус по WCAG 2.2 AA */
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+button:disabled,
+[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.55;
+}

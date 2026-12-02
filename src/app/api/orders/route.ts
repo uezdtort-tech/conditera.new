@@ -1,0 +1,198 @@
+import { NextRequest, NextResponse } from 'next/server'
+import { z } from 'zod'
+import { db } from '@/lib/db'
+import { requireUser, handleApiError, ApiError } from '@/lib/auth'
+import { DELIVERY_FEE_KOPECKS } from '@/lib/money'
+import { calcCommission } from '@/lib/finance/commission'
+import { categoryKeyFromSlug, type Tariff } from '@/lib/finance/config'
+import { notify } from '@/lib/notify'
+import { statusLabel } from '@/lib/order-machine'
+
+// Создание заказа из корзины или из принятого предложения.
+// Сервер самостоятельно проверяет наличие, цену и сроки — данные клиента о цене не принимаются.
+export async function POST(request: NextRequest) {
+  try {
+    const user = await requireUser()
+    const data = z
+      .object({
+        deliveryType: z.enum(['DELIVERY', 'PICKUP']),
+        address: z.string().optional(),
+        deliveryDate: z.string().optional(),
+        deliverySlot: z.string().optional(),
+        contactName: z.string().optional(),
+        contactPhone: z.string().optional(),
+        comment: z.string().optional(),
+        requestId: z.string().optional(), // заказ из принятого предложения
+        offerId: z.string().optional(),
+        idempotencyKey: z.string().optional(),
+      })
+      .parse(await request.json())
+
+    let items: { titleSnapshot: string; priceKopecks: number; qty: number; productId?: string; isCustom: boolean }[] = []
+    let confectionerId = ''
+    let requestId: string | undefined
+    let offerId: string | undefined
+    let offerWasSent = false
+    let masterTariff: Tariff = 'BASIC'
+    let categorySlug: string | null = null
+
+    if (data.offerId) {
+      // заказ по принятому предложению — коммерческий snapshot фиксируется сервером
+      const offer = await db.requestOffer.findUnique({ where: { id: data.offerId }, include: { request: true } })
+      if (!offer) throw new ApiError(404, 'Предложение не найдено')
+      if (offer.request.buyerId !== user.id) throw new ApiError(403, 'Это предложение адресовано не вам')
+      if (offer.status !== 'SENT' && offer.status !== 'ACCEPTED') {
+        throw new ApiError(409, 'Предложение уже не действительно')
+      }
+      requestId = offer.request.id
+      offerId = offer.id
+      offerWasSent = offer.status === 'SENT'
+      confectionerId = offer.confectionerId
+      items = [{ titleSnapshot: offer.request.title, priceKopecks: offer.priceKopecks, qty: 1, isCustom: true }]
+      const offerMaster = await db.user.findUnique({
+        where: { id: confectionerId },
+        include: { profile: { select: { tariff: true } } },
+      })
+      masterTariff = (offerMaster?.profile?.tariff as Tariff) ?? 'BASIC'
+    } else {
+      const cartItems = await db.cartItem.findMany({
+        where: { userId: user.id },
+        include: {
+          product: {
+            include: {
+              confectioner: { select: { id: true, profile: { select: { minOrderKopecks: true, tariff: true } } } },
+              category: { select: { slug: true } },
+            },
+          },
+        },
+      })
+      if (cartItems.length === 0) throw new ApiError(400, 'Корзина пуста')
+      if (cartItems.length > 1) {
+        // заказ оформляется отдельно по каждому мастеру (разные правила исполнения)
+        const byMaster = new Map<string, number>()
+        for (const ci of cartItems) byMaster.set(ci.product.confectionerId, (byMaster.get(ci.product.confectionerId) ?? 0) + ci.product.priceKopecks * ci.qty)
+        const singleMaster = byMaster.size === 1
+        if (!singleMaster) {
+          return NextResponse.json(
+            { error: 'В корзине товары разных кондитеров. Оформите заказы по каждому мастеру отдельно.' },
+            { status: 409 }
+          )
+        }
+      }
+      for (const ci of cartItems) {
+        if (!ci.product.isActive) throw new ApiError(409, `Изделие «${ci.product.title}» больше недоступно`)
+        items.push({ titleSnapshot: ci.product.title, priceKopecks: ci.product.priceKopecks, qty: ci.qty, productId: ci.productId, isCustom: false })
+        confectionerId = ci.product.confectionerId
+        categorySlug = ci.product.category?.slug ?? null
+        masterTariff = (ci.product.confectioner.profile?.tariff as Tariff) ?? 'BASIC'
+      }
+      // проверка минимального заказа мастера
+      const master = await db.user.findUnique({ where: { id: confectionerId }, include: { profile: { select: { minOrderKopecks: true, tariff: true } } } })
+      const itemsTotal = items.reduce((s, i) => s + i.priceKopecks * i.qty, 0)
+      if (master?.profile && itemsTotal < master.profile.minOrderKopecks) {
+        throw new ApiError(409, 'Сумма меньше минимального заказа кондитера')
+      }
+    }
+
+    // серверный расчёт сумм в копейках
+    // Канон-расчёт финансовой модели (§2): комиссия — по тарифу кондитера и
+    // категории, сервисный сбор — от payable после скидки (Gap F1 закрыт).
+    const itemsTotal = items.reduce((s, i) => s + i.priceKopecks * i.qty, 0)
+    const deliveryFee = data.deliveryType === 'DELIVERY' ? DELIVERY_FEE_KOPECKS : 0
+    const calc = calcCommission({
+      itemsTotalKopecks: itemsTotal,
+      discountKopecks: 0, // промо-скидки подключаются вместе с PromoCode (Gap F3 модели готовы)
+      tariff: masterTariff,
+      category: categoryKeyFromSlug(categorySlug),
+      segment: 'B2C',
+    })
+    const serviceFee = calc.serviceFeeKopecks
+    const total = itemsTotal + deliveryFee + serviceFee
+    const commission = calc.commissionKopecks
+    const masterPayout = calc.masterPayoutKopecks
+
+    // идемпотентность: повторная отправка того же checkout не создаёт второй заказ
+    if (data.idempotencyKey) {
+      const existing = await db.order.findFirst({ where: { paymentId: data.idempotencyKey, buyerId: user.id } })
+      if (existing) return NextResponse.json({ order: existing, idempotent: true })
+    }
+
+    const number = `CD-${Date.now().toString(36).toUpperCase()}${Math.floor(Math.random() * 1000).toString(36).toUpperCase()}`
+
+    const order = await db.$transaction(async (tx) => {
+      const created = await tx.order.create({
+        data: {
+          number,
+          buyerId: user.id,
+          confectionerId,
+          status: 'AWAITING_PAYMENT',
+          itemsTotalKopecks: itemsTotal,
+          deliveryFeeKopecks: deliveryFee,
+          serviceFeeKopecks: serviceFee,
+          totalKopecks: total,
+          commissionKopecks: commission,
+          masterPayoutKopecks: masterPayout,
+          deliveryType: data.deliveryType,
+          address: data.deliveryType === 'DELIVERY' ? data.address : null,
+          deliveryDate: data.deliveryDate ? new Date(data.deliveryDate) : null,
+          deliverySlot: data.deliverySlot,
+          contactName: data.contactName,
+          contactPhone: data.contactPhone,
+          comment: data.comment,
+          requestId,
+          paymentId: data.idempotencyKey,
+          items: { create: items },
+          events: {
+            create: [{ status: 'AWAITING_PAYMENT', actorRole: 'SYSTEM', message: 'Заказ создан, ожидает оплаты' }],
+          },
+        },
+        include: { items: true },
+      })
+      if (!data.offerId) {
+        // корзина очищается только после успешного создания заказа
+        await tx.cartItem.deleteMany({ where: { userId: user.id } })
+      } else if (offerId && offerWasSent) {
+        // заказ создан напрямую по предложению — фиксируем его как принятое
+        await tx.requestOffer.update({ where: { id: offerId }, data: { status: 'ACCEPTED' } })
+        if (requestId) await tx.cakeRequest.update({ where: { id: requestId }, data: { status: 'OFFER_ACCEPTED' } })
+      }
+      return created
+    })
+
+    await notify(confectionerId, 'Новый заказ', `Заказ ${order.number} ждёт подтверждения оплаты.`, '/')
+    await notify(user.id, 'Заказ создан', `Заказ ${order.number} (${statusLabel(order.status)}) создан. Завершите оплату.`, '/')
+
+    return NextResponse.json({ order })
+  } catch (error) {
+    if (error instanceof z.ZodError) return NextResponse.json({ error: 'Проверьте данные оформления' }, { status: 400 })
+    const { error: message, status } = handleApiError(error)
+    return NextResponse.json({ error: message }, { status })
+  }
+}
+
+export async function GET(request: NextRequest) {
+  try {
+    const user = await requireUser()
+    const { searchParams } = new URL(request.url)
+    const role = searchParams.get('role') ?? 'buyer'
+    const status = searchParams.get('status')
+
+    const where: Record<string, unknown> = role === 'master' ? { confectionerId: user.id } : { buyerId: user.id }
+    if (status) where.status = status
+
+    const orders = await db.order.findMany({
+      where,
+      include: {
+        buyer: { select: { id: true, name: true } },
+        confectioner: { select: { id: true, name: true, profile: { select: { displayName: true } } } },
+        items: true,
+        review: { select: { id: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    })
+    return NextResponse.json({ orders })
+  } catch (error) {
+    const { error: message, status } = handleApiError(error)
+    return NextResponse.json({ error: message }, { status })
+  }
+}
