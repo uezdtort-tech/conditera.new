@@ -451,3 +451,41 @@ model Notification {
   read      Boolean  @default(false)
   createdAt DateTime @default(now())
 }
+
+// ============ ПРОМО / СЕРТИФИКАТЫ / РЕФЕРАЛЫ ============
+// Линии монетизации R2/R6/R9 и промо-механика §7 финансовой модели.
+// Суммы и лимиты валидируются расчётными модулями src/lib/finance/*.
+
+model PromoCode {
+  id             String    @id @default(cuid())
+  code           String    @unique
+  discountType   String    // PERCENT | FIXED
+  discountValue  Int       // проценты (1..100) или копейки
+  maxUses        Int       @default(0) // 0 = без лимита
+  usedCount      Int       @default(0)
+  startsAt       DateTime?
+  expiresAt      DateTime?
+  platformShare  Float     @default(0.5) // доля скидки, компенсируемая платформой
+  isActive       Boolean   @default(true)
+  createdAt      DateTime  @default(now())
+}
+
+model GiftCertificate {
+  id             String    @id @default(cuid())
+  code           String    @unique
+  nominalKopecks Int
+  balanceKopecks Int
+  purchasedById  String?
+  activatedAt    DateTime?
+  expiresAt      DateTime?
+  createdAt      DateTime  @default(now())
+}
+
+model Referral {
+  id           String    @id @default(cuid())
+  referrerId   String
+  refereeId    String    @unique
+  bonusKopecks Int       @default(0)
+  status       String    @default("PENDING") // PENDING | PAID | CANCELLED
+  createdAt    DateTime  @default(now())
+}

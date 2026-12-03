@@ -10,6 +10,25 @@
 - **Tailwind CSS 4 + shadcn/ui**, иконки Lucide
 - Auth: NextAuth.js v4
 
+## Продакшн-деплой (Docker)
+
+```bash
+cp .env.example .env.production      # заполнить реальные значения
+npm run db:generate:prod             # Prisma-клиент из PostgreSQL-схемы
+npm run db:deploy:prod               # миграции: prisma/migrations/
+docker compose up -d --build
+curl https://conditera.ru/api/health # {"status":"ok","db":"up"}
+```
+
+Состав деплой-набора:
+
+- `Dockerfile` — multi-stage сборка (node:20-alpine, output: standalone, healthcheck на `/api/health`)
+- `docker-compose.yml` — app + PostgreSQL 16 + Caddy (авто-HTTPS для `DOMAIN`)
+- `deploy/Caddyfile` — reverse-proxy c security-заголовками и редиректом www
+- `prisma/schema.postgresql.prisma` — боевая схема БД (все модели, включая PromoCode / GiftCertificate / Referral)
+- `prisma/migrations/` — baseline-миграция PostgreSQL
+- `.env.example` — полный список переменных окружения
+
 ## Локальная разработка
 
 ```bash
