@@ -63,3 +63,4 @@ db/*.db-journal
 *.tar
 *.tar.gz
 *.zipdeploy/Caddyfile.sandbox.bak
+deploy/Caddyfile.sandbox.bak
