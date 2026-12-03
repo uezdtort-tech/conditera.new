@@ -34,6 +34,7 @@ export type View =
   | { name: 'lessons' }
   | { name: 'help' }
   | { name: 'about' }
+  | { name: 'legal'; doc?: 'offer' | 'privacy' | 'consent' }
 
 interface AppState {
   view: View

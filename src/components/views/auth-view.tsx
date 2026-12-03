@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Checkbox } from '@/components/ui/checkbox'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { api, ApiClientError } from '@/lib/api-client'
 import { SocialAuthButtons } from '@/components/social-auth-buttons'
@@ -22,6 +23,7 @@ export function AuthView({ mode }: { mode?: 'login' | 'register' }) {
   const [regForm, setRegForm] = useState({
     name: '', email: '', password: '', phone: '', city: '', role: 'BUYER' as 'BUYER' | 'CONFECTIONER',
   })
+  const [pdnConsent, setPdnConsent] = useState(false)
 
   const doLogin = async (
     e: React.FormEvent | null,
@@ -49,9 +51,16 @@ export function AuthView({ mode }: { mode?: 'login' | 'register' }) {
 
   const doRegister = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (!pdnConsent) {
+      toast.error('Для регистрации необходимо согласие на обработку персональных данных')
+      return
+    }
     setLoading(true)
     try {
-      const data = await api<{ user: AuthUser }>('/api/auth/register', { method: 'POST', body: regForm })
+      const data = await api<{ user: AuthUser }>('/api/auth/register', {
+        method: 'POST',
+        body: { ...regForm, pdnConsent: true },
+      })
       setUser(data.user)
       await loadUser()
       toast.success('Аккаунт создан. Добро пожаловать!')
@@ -179,11 +188,66 @@ export function AuthView({ mode }: { mode?: 'login' | 'register' }) {
                     onChange={(e) => setRegForm({ ...regForm, city: e.target.value })} placeholder="Москва" />
                 </div>
               </div>
-              <Button type="submit" disabled={loading} className="w-full bg-primary hover:bg-primary-hover">
+              <div className="rounded-lg border bg-muted/30 p-3">
+                <label htmlFor="reg-pdn-consent" className="flex cursor-pointer items-start gap-2.5">
+                  <Checkbox
+                    id="reg-pdn-consent"
+                    checked={pdnConsent}
+                    onCheckedChange={(v) => setPdnConsent(v === true)}
+                    className="mt-0.5"
+                  />
+                  <span className="text-xs leading-relaxed text-muted-foreground">
+                    Я согласен(на) с{' '}
+                    <button
+                      type="button"
+                      onClick={() => navigate({ name: 'legal', doc: 'offer' })}
+                      className="text-primary hover:underline"
+                    >
+                      Публичной офертой
+                    </button>{' '}
+                    и даю{' '}
+                    <button
+                      type="button"
+                      onClick={() => navigate({ name: 'legal', doc: 'consent' })}
+                      className="text-primary hover:underline"
+                    >
+                      согласие на обработку персональных данных
+                    </button>{' '}
+                    согласно{' '}
+                    <button
+                      type="button"
+                      onClick={() => navigate({ name: 'legal', doc: 'privacy' })}
+                      className="text-primary hover:underline"
+                    >
+                      Политике конфиденциальности
+                    </button>
+                    .
+                  </span>
+                </label>
+              </div>
+              <Button type="submit" disabled={loading || !pdnConsent} className="w-full bg-primary hover:bg-primary-hover">
                 {loading ? 'Создаём аккаунт…' : 'Зарегистрироваться'}
               </Button>
             </form>
             <SocialAuthButtons disabled={loading} />
+            <p className="mt-3 text-center text-xs text-muted-foreground">
+              Нажимая кнопку социальной сети, вы принимаете{' '}
+              <button
+                type="button"
+                onClick={() => navigate({ name: 'legal', doc: 'offer' })}
+                className="text-primary hover:underline"
+              >
+                условия Оферты
+              </button>{' '}
+              и{' '}
+              <button
+                type="button"
+                onClick={() => navigate({ name: 'legal', doc: 'consent' })}
+                className="text-primary hover:underline"
+              >
+                согласие на обработку ПДн
+              </button>
+            </p>
           </CardContent>
         </Card>
       )}

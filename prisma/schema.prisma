@@ -17,6 +17,7 @@ model User {
   phone        String?
   role         String   @default("BUYER") // значение из реестра src/lib/roles.ts (BUYER | CONFECTIONER | ADMIN | ...)
   city         String?
+  pdnConsentAt DateTime? // момент акцепта согласия на обработку ПДн (152-ФЗ)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 

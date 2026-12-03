@@ -33,6 +33,7 @@ import { CertificatesView } from '@/components/views/certificates-view'
 import { LessonsView } from '@/components/views/lessons-view'
 import { HelpView } from '@/components/views/help-view'
 import { AboutView } from '@/components/views/about-view'
+import { LegalView } from '@/components/views/legal-view'
 
 export default function Page() {
   const { view, loadUser } = useApp()
@@ -76,6 +77,7 @@ export default function Page() {
         {view.name === 'lessons' && <LessonsView />}
         {view.name === 'help' && <HelpView />}
         {view.name === 'about' && <AboutView />}
+        {view.name === 'legal' && <LegalView key={view.doc ?? 'offer'} doc={view.doc} />}
       </main>
       <AppFooter />
     </div>

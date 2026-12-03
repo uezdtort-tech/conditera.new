@@ -48,6 +48,9 @@ export function AppFooter() {
       links: [
         { label: 'О «Уездном кондитере»', view: { name: 'about' } },
         { label: 'Помощь и FAQ', view: { name: 'help' } },
+        { label: 'Публичная оферта', view: { name: 'legal', doc: 'offer' } },
+        { label: 'Политика конфиденциальности', view: { name: 'legal', doc: 'privacy' } },
+        { label: 'Согласие на обработку ПДн', view: { name: 'legal', doc: 'consent' } },
       ],
     },
   ]

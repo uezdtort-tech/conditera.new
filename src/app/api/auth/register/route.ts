@@ -12,6 +12,8 @@ const registerSchema = z.object({
   phone: z.string().optional(),
   city: z.string().optional(),
   role: z.enum(['BUYER', 'CONFECTIONER']).default('BUYER'),
+  // 152-ФЗ: регистрация возможна только при явном согласии на обработку ПДн
+  pdnConsent: z.literal(true),
 })
 
 export async function POST(request: NextRequest) {
@@ -38,6 +40,7 @@ export async function POST(request: NextRequest) {
         phone: data.phone,
         city: data.city,
         role: data.role,
+        pdnConsentAt: new Date(),
         profile: data.role === 'CONFECTIONER'
           ? { create: { displayName: data.name, city: data.city ?? 'Москва' } }
           : undefined,

@@ -10,6 +10,7 @@ CREATE TABLE "User" (
     "phone" TEXT,
     "role" TEXT NOT NULL DEFAULT 'BUYER',
     "city" TEXT,
+    "pdnConsentAt" TIMESTAMP(3),
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMP(3) NOT NULL,
 

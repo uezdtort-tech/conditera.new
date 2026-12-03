@@ -55,6 +55,7 @@ export async function POST(request: NextRequest) {
           role: 'BUYER',
           city: '',
           passwordHash: hashPassword(`${data.provider}-oauth-${Date.now()}`),
+          pdnConsentAt: new Date(), // согласие зафиксировано на UI перед входом через соцсеть
         },
         include: { profile: true },
       })
