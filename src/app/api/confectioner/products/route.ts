@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
 import { requireUser, handleApiError, ApiError } from '@/lib/auth'
-import { MAX_PRODUCT_IMAGES } from '@/lib/product-images'
+import { MAX_PRODUCT_IMAGES, parseProductImages, pickRemovedUploads } from '@/lib/product-images'
+import { deleteImageByUrl } from '@/lib/storage'
 
 // Галерея карточки: images[0] — главное фото, дальше до 6 ракурсов (разрез,
 // вид сбоку/сверху, упаковка, текстура, декор). Хранится в imagesJson.
@@ -105,6 +106,7 @@ export async function PATCH(request: NextRequest) {
     if (product.confectionerId !== user.id) throw new ApiError(403, 'Редактировать можно только свои изделия')
 
     const gallery = normalizeGallery(data.images, undefined)
+    const oldGallery = data.images ? parseProductImages(product) : []
     const updated = await db.product.update({
       where: { id: data.id },
       data: {
@@ -120,6 +122,14 @@ export async function PATCH(request: NextRequest) {
           : {}),
       },
     })
+
+    // синхронизация удаления файлов: заменённые фото не остаются на диске.
+    // Cleanup вне транзакции и не ломает запрос при сбое хранилища.
+    if (data.images) {
+      const removed = pickRemovedUploads(oldGallery, gallery)
+      for (const url of removed) await deleteImageByUrl(url, 'products')
+    }
+
     return NextResponse.json({ product: updated })
   } catch (error) {
     if (error instanceof z.ZodError) return NextResponse.json({ error: 'Некорректные данные' }, { status: 400 })

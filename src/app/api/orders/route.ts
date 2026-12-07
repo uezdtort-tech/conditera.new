@@ -218,6 +218,13 @@ export async function POST(request: NextRequest) {
         await tx.requestOffer.update({ where: { id: offerId }, data: { status: 'ACCEPTED' } })
         if (requestId) await tx.cakeRequest.update({ where: { id: requestId }, data: { status: 'OFFER_ACCEPTED' } })
       }
+
+      // ordersCount — производный счётчик каталога, единственный писатель — чекаут:
+      // без него сортировки «популярное» в каталоге и у мастера были бы произвольными
+      const countedIds = [...new Set(created.items.map((i) => i.productId).filter((v): v is string => !!v))]
+      for (const pid of countedIds) {
+        await tx.product.update({ where: { id: pid }, data: { ordersCount: { increment: 1 } } })
+      }
       return created
     })
 
