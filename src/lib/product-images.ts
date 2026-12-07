@@ -40,3 +40,22 @@ export function additionalImageCount(product: {
 }): number {
   return Math.max(0, parseProductImages(product).length - 1)
 }
+
+/**
+ * Синхронизация публикации/удаления файлов галереи (ревизия каталога).
+ * Возвращает URL, которые БЫЛИ в старой галерее и НЕ остались в новой и при
+ * этом указывают в наше хранилище (/uploads/...) — только такие файлы можно
+ * безопасно удалять с диска. Внешние URL (соцсети, CDN кондитера) пропускаем.
+ */
+export function pickRemovedUploads(oldGallery: string[], newGallery: string[]): string[] {
+  const kept = new Set(newGallery)
+  const removed: string[] = []
+  for (const url of oldGallery) {
+    const trimmed = url?.trim()
+    if (!trimmed) continue
+    if (kept.has(trimmed)) continue
+    if (!trimmed.startsWith('/uploads/products/')) continue
+    if (!removed.includes(trimmed)) removed.push(trimmed)
+  }
+  return removed
+}

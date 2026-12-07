@@ -139,3 +139,32 @@ export const storageInfo = {
   supabaseConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY),
   bucket: process.env.SUPABASE_STORAGE_BUCKET ?? 'conditera-media',
 }
+
+// ---------- Удаление файлов (синхронизация галереи) ----------
+
+import { storagePathFromUploadUrl, type StorageFolder as FolderType } from './storage-paths'
+
+/**
+ * Удаляет загруженный нами файл по URL (local: unlink в public/uploads;
+ * supabase: remove из бакета). Чужие/подозрительные URL молча пропускаются —
+ * функция возвращает false и не бросает: cleanup не должен ломать запрос.
+ */
+export async function deleteImageByUrl(url: string, folder: FolderType): Promise<boolean> {
+  const path = storagePathFromUploadUrl(url, folder)
+  if (!path) return false
+  try {
+    if (storageDriver() === 'supabase') {
+      const { url: baseUrl, key, bucket } = supabaseConfig()
+      const { createClient } = await import('@supabase/supabase-js')
+      const supabase = createClient(baseUrl, key, { auth: { persistSession: false } })
+      const { error } = await supabase.storage.from(bucket).remove([path])
+      return !error
+    }
+    const { unlink } = await import('fs/promises')
+    await unlink(`public/uploads/${path}`)
+    return true
+  } catch {
+    // файла нет (ENOENT) или недоступен — для целей cleanup это не ошибка запроса
+    return false
+  }
+}
