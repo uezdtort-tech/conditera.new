@@ -14,6 +14,7 @@ import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { api, ApiClientError, formatMoney } from '@/lib/api-client'
 import { useApp } from '@/lib/store'
+import { savePendingCheckout, clearPendingCheckout, loadLastPendingCheckout, fetchCheckoutState } from '@/lib/pm/checkout-key'
 import type { CartItem, Order } from '@/types'
 
 const DELIVERY_SLOTS = ['09:00–12:00', '12:00–15:00', '15:00–18:00', '18:00–21:00']
@@ -36,9 +37,38 @@ export function CheckoutView() {
   const idempotencyKey = useRef<string>('')
   if (!idempotencyKey.current) idempotencyKey.current = uuid()
 
+  // надёжность чекаута: ключ операции сохраняется ДО подтверждённого результата —
+  // после перезагрузки вкладки заказ можно восстановить, а не покупать заново
+  useEffect(() => {
+    const key = idempotencyKey.current
+    savePendingCheckout(key)
+    // незавершённый прошлый чекаут: предложить восстановление существующего заказа
+    const pending = loadLastPendingCheckout()
+    if (pending && pending.key !== key) {
+      fetchCheckoutState({ key: pending.key }).then((state) => {
+        if (state?.recovered && state.order) {
+          setRecoveredOrder({
+            number: state.order.number,
+            orderId: state.order.id,
+            confirmationUrl: state.payment?.confirmationUrl ?? null,
+            pendingKey: pending.key,
+          })
+        }
+      }).catch(() => undefined)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   const [items, setItems] = useState<CartItem[] | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [orderError, setOrderError] = useState<string | null>(null)
+  // восстановление незавершённого чекаута после перезагрузки
+  const [recoveredOrder, setRecoveredOrder] = useState<{
+    number: string
+    orderId: string
+    confirmationUrl: string | null
+    pendingKey: string
+  } | null>(null)
   const [methods, setMethods] = useState<{
     available: Record<string, boolean>
     defaultMethod: string | null
@@ -127,6 +157,8 @@ export function CheckoutView() {
           idempotencyKey: idempotencyKey.current,
         },
       })
+      // ключ подтверждён результатом — очистка pending-состояния
+      clearPendingCheckout(idempotencyKey.current)
       await refreshCart()
       toast.success('Заказ создан')
       navigate({ name: 'order', orderId: data.order.id })
@@ -201,6 +233,29 @@ export function CheckoutView() {
   return (
     <div className="mx-auto max-w-2xl px-4 py-6">
       <h1 className="font-display mb-5 text-2xl font-bold text-foreground">Оформление заказа</h1>
+
+      {recoveredOrder && (
+        <Alert className="mb-4 border-primary/40 bg-primary/10 text-foreground">
+          <AlertDescription className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <span>
+              Найден незавершённый заказ <b>{recoveredOrder.number}</b> — новая покупка не требуется.
+            </span>
+            <span className="flex shrink-0 gap-2">
+              {recoveredOrder.confirmationUrl && (
+                <Button size="sm" onClick={() => { window.location.href = recoveredOrder.confirmationUrl as string }}>
+                  Продолжить оплату
+                </Button>
+              )}
+              <Button size="sm" variant="outline" onClick={() => navigate({ name: 'order', orderId: recoveredOrder.orderId })}>
+                Перейти в заказ
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => { clearPendingCheckout(recoveredOrder.pendingKey); setRecoveredOrder(null) }}>
+                Оформить новый
+              </Button>
+            </span>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {multiConfectioner && (
         <Alert className="mb-4 border-warning/40 bg-warning/10 text-foreground">

@@ -17,12 +17,13 @@ import { db } from '@/lib/db'
 import { notify } from '@/lib/notify'
 import { paymentsMode, yookassaCredsOrThrow } from '@/lib/payments/config'
 import { YooKassaClient } from '@/lib/payments/yookassa'
-import { applyPlatformPaymentSuccess, applyPaymentCanceled } from '@/lib/payments/server'
-import { canTransitionPayment } from '@/lib/payments/order-payment'
+import { applyPlatformPaymentSuccess, applyPaymentCanceled, applyRefundFinancials } from '@/lib/payments/server'
+import { canTransitionPayment, platformRefundAppliesToOrder, type LedgerEntryLike } from '@/lib/payments/order-payment'
+import { claimProviderRefund, succeededRefundsTotal, recordRefundJournal, recordPaymentConfirmed } from '@/lib/pm/moment-events'
 
 interface WebhookBody {
   event?: string
-  object?: { id?: string; status?: string }
+  object?: { id?: string; status?: string; payment_id?: string }
 }
 
 function ipInCidr(ip: string, cidr: string): boolean {
@@ -53,6 +54,100 @@ export async function POST(request: NextRequest) {
     }
 
     const body = (await request.json().catch(() => ({}))) as WebhookBody
+
+    // ---- refund.succeeded: возврат провайдера (полный или частичный) ----
+    if (body.event === 'refund.succeeded') {
+      const providerRefundId = body.object?.id
+      const providerPaymentId = body.object?.payment_id
+      if (!providerRefundId || !providerPaymentId) {
+        return NextResponse.json({ ok: true, ignored: 'refund без id' })
+      }
+      const payment = await db.payment.findUnique({
+        where: { providerPaymentId },
+        include: { order: true },
+      })
+      if (!payment) return NextResponse.json({ ok: true, ignored: 'платёж возврата не найден' })
+      if (!platformRefundAppliesToOrder(payment.order as never)) {
+        return NextResponse.json({ ok: true, ignored: 'заказ не принимает возврат' })
+      }
+
+      const mode = paymentsMode()
+      // авторитетное состояние возврата у провайдера (тело не доверяется)
+      let refundAmountKopecks = 0
+      if (mode === 'live') {
+        const client = new YooKassaClient(yookassaCredsOrThrow())
+        const refund = await client.getRefund(providerRefundId)
+        if (refund.payment_id !== providerPaymentId) {
+          return NextResponse.json({ ok: true, ignored: 'несовпадение платежа возврата' })
+        }
+        if (refund.status !== 'succeeded') {
+          return NextResponse.json({ ok: true, ignored: `возврат не подтверждён: ${refund.status}` })
+        }
+        refundAmountKopecks = Math.round(Number(refund.amount.value) * 100)
+      } else {
+        // sandbox: возвраты инициируются локальным маршрутом — webhook игнорируем
+        return NextResponse.json({ ok: true, ignored: 'sandbox: возврат создаётся локально' })
+      }
+
+      const prior = await succeededRefundsTotal(db, payment.id)
+      const remaining = payment.amountKopecks - prior
+      if (refundAmountKopecks <= 0 || refundAmountKopecks > remaining) {
+        return NextResponse.json({ ok: true, ignored: 'недопустимая сумма возврата' })
+      }
+
+      const originalTx = await db.financialTransaction.findFirst({
+        where: { businessType: 'ORDER_PAYMENT', businessId: payment.order.id },
+        include: { entries: { select: { accountCode: true, direction: true, amountKopecks: true } } },
+      })
+      if (!originalTx || originalTx.entries.length === 0) {
+        console.error('[webhook] ORDER_PAYMENT не найден для возврата', providerRefundId)
+        return NextResponse.json({ ok: false }, { status: 500 }) // провайдер повторит доставку
+      }
+
+      const outcome = await db.$transaction(async (tx) => {
+        // claim по providerRefundId: повторная доставка не создаёт вторую компенсацию
+        const claim = await claimProviderRefund(tx, {
+          paymentId: payment.id,
+          providerRefundId,
+          amountKopecks: refundAmountKopecks,
+        })
+        if (!claim.created) return { duplicate: true as const }
+        const financials = await applyRefundFinancials(tx, {
+          paymentId: payment.id,
+          order: payment.order as never,
+          amountKopecks: refundAmountKopecks,
+          providerRefundId,
+          priorSucceededKopecks: prior,
+          originalPaymentEntries: originalTx.entries as LedgerEntryLike[],
+        })
+        const journal = await recordRefundJournal(tx, {
+          orderId: payment.order.id,
+          paidKopecks: payment.amountKopecks,
+          priorSucceededKopecks: prior,
+          providerRefundId,
+          refundAmountKopecks,
+        })
+        return { duplicate: false as const, financials, journal }
+      })
+
+      if (outcome.duplicate) return NextResponse.json({ ok: true, duplicate: true })
+
+      const isFull = outcome.journal.state.isFull
+      await notify(
+        payment.order.buyerId,
+        isFull ? 'Возврат выполнен' : 'Частичный возврат выполнен',
+        isFull
+          ? `Оплата заказа ${payment.order.number} возвращена полностью.`
+          : `По заказу ${payment.order.number} возвращено ${(refundAmountKopecks / 100).toFixed(2)} ₽ (всего ${(outcome.journal.state.accumulatedKopecks / 100).toFixed(2)} ₽).`,
+        `/orders/${payment.order.id}`
+      )
+      return NextResponse.json({
+        ok: true,
+        applied: true,
+        refund: { providerRefundId, amountKopecks: refundAmountKopecks, isFull },
+      })
+    }
+
     const providerPaymentId = body.object?.id
     if (!providerPaymentId) {
       return NextResponse.json({ ok: true, ignored: 'нет id платежа' })
@@ -93,9 +188,17 @@ export async function POST(request: NextRequest) {
       if (!canTransitionPayment(local.status as 'PENDING', 'SUCCEEDED')) {
         return NextResponse.json({ ok: true, duplicate: true })
       }
-      const result = await db.$transaction((tx) =>
-        applyPlatformPaymentSuccess(tx, local.order as never, local.id, null, 'webhook')
-      )
+      const result = await db.$transaction(async (tx) => {
+        const applied = await applyPlatformPaymentSuccess(tx, local.order as never, local.id, null, 'webhook')
+        if (!applied.applied) return applied
+        // история Personal Moments: дедуп по id операции провайдера —
+        // повторная доставка webhook не создаст дубля события
+        await recordPaymentConfirmed(tx, {
+          orderId: local.order.id,
+          providerPaymentId: local.providerPaymentId ?? local.id,
+        })
+        return applied
+      })
       if (!result.applied) {
         return NextResponse.json({ ok: true, duplicate: result.duplicate, reason: result.reason })
       }

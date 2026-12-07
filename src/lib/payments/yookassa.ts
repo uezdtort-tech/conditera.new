@@ -155,4 +155,24 @@ export class YooKassaClient {
       body: { payment_id: payment.id, amount: payment.amount },
     })
   }
+
+  /** Частичный возврат на заданную сумму. Idempotence-Key фиксирует попытку. */
+  async createRefund(
+    payment: YooKassaPayment,
+    amountKopecks: number,
+    idempotencyKey: string
+  ): Promise<YooKassaRefund> {
+    return this.request<YooKassaRefund>('POST', '/refunds', {
+      idempotencyKey,
+      body: {
+        payment_id: payment.id,
+        amount: { value: kopecksToAmountValue(amountKopecks), currency: 'RUB' },
+      },
+    })
+  }
+
+  /** Авторитетное состояние возврата — верификация webhook refund.succeeded. */
+  async getRefund(providerRefundId: string): Promise<YooKassaRefund> {
+    return this.request<YooKassaRefund>('GET', `/refunds/${encodeURIComponent(providerRefundId)}`, {})
+  }
 }

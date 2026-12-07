@@ -46,6 +46,7 @@ model User {
   settingsAudits   SettingAuditLog[] @relation("SettingAuditActor")
   directConfirmed  DirectPaymentLog[] @relation("DirectPaymentConfirmed")
   platformSettingsUpdates PlatformSettings[] @relation("PlatformSettingsUpdater")
+  personalMoments   PersonalMoment[] @relation("PersonalMomentOwner")
   // волна 7: услуги/исполнители/закупки
   ownedServices     Service[]        @relation("ServiceOwner")
   serviceBookings   ServiceBooking[] @relation("ServiceBooker")
@@ -110,6 +111,8 @@ model Payment {
   processedAt       DateTime?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
+
+  refunds PaymentRefund[]
 
   @@index([orderId])
   @@index([status])
@@ -352,6 +355,105 @@ model EmailActionToken {
   @@index([userId, purpose])
 }
 
+// ============ PERSONAL MOMENTS (подготовка праздника) ============
+// Владение фактами: момент и его история — домен Personal Moments;
+// деньги/статусы платежей — домен Payment; связь заказа с моментом —
+// PersonalMomentOrderLink (каноническая, FK), а metadata.personal_moment в
+// Order — ПРОЕКЦИЯ-снимок для восстановления (не источник истины).
+
+model PersonalMoment {
+  id        String    @id @default(cuid())
+  userId    String    // владелец праздника (покупатель)
+  user      User      @relation("PersonalMomentOwner", fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  eventAt   DateTime? // дата праздника
+  status    String    @default("PLANNING") // PLANNING | READY | ARCHIVED
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  positions  PersonalMomentPosition[]
+  events     PersonalMomentEvent[]
+  orderLinks PersonalMomentOrderLink[]
+
+  @@index([userId])
+}
+
+// Позиция праздника. Снимок товара фиксируется в момент добавления;
+// isActive снимается ТОЛЬКО подтверждённым полным возвратом связанного заказа.
+model PersonalMomentPosition {
+  id           String         @id @default(cuid())
+  momentId     String
+  moment       PersonalMoment @relation(fields: [momentId], references: [id], onDelete: Cascade)
+  title        String         // снимок названия
+  kind         String         @default("DESSERT") // CAKE | DESSERT | SERVICE | ...
+  targetQty    Int            @default(1)
+  priceKopecks Int            @default(0) // ориентир цены на момент добавления
+  productId    String?        // ссылка на товар каталога (без FK — товар может исчезнуть)
+  isActive     Boolean        @default(true)
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  @@index([momentId])
+}
+
+// История события праздника — ДОБАВЛЯЮЩИЙ журнал. Дедуп: уникальность
+// (momentId, type, providerOperationId) — повторная доставка webhook и
+// конкурентные вызовы не создают дублей; конфликт уникального индекса
+// обрабатывается как «событие уже записано».
+model PersonalMomentEvent {
+  id                   String         @id @default(cuid())
+  momentId             String
+  moment               PersonalMoment @relation(fields: [momentId], references: [id], onDelete: Cascade)
+  type                 String         // ORDER_CREATED | PAYMENT_CONFIRMED | ORDER_PARTIALLY_REFUNDED | ORDER_FULLY_REFUNDED | LINK_RESTORED | ORDER_RECONCILIATION_NEEDED
+  orderRef             String?        // id заказа (Order.id)
+  providerOperationId  String?        // id операции провайдера (платёж/возврат); для ORDER_CREATED — orderId
+  refundAmountKopecks  Int?           // сумма КОНКРЕТНОГО возврата
+  refundedTotalKopecks Int?           // накопленная сумма возвратов по заказу
+  payloadJson          String?        // детали (снимок заказа, причина, ref провайдера)
+  createdAt            DateTime       @default(now())
+
+  @@unique([momentId, type, providerOperationId])
+  @@index([momentId, type])
+  @@index([orderRef])
+}
+
+// Каноническая связь заказа с моментом. Уникальная пара (momentId, orderId):
+// восстановление сверки не создаёт второй связи; RELEASED — после полного
+// подтверждённого возврата (позиции освобождаются вместе со связью).
+model PersonalMomentOrderLink {
+  id              String         @id @default(cuid())
+  momentId        String
+  moment          PersonalMoment @relation(fields: [momentId], references: [id], onDelete: Cascade)
+  orderId         String
+  order           Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  positionIdsJson String         @default("[]") // какие позиции закрывает заказ
+  amountKopecks   Int            @default(0)
+  status          String         @default("ACTIVE") // ACTIVE | RELEASED
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@unique([momentId, orderId])
+  @@index([orderId])
+  @@index([status])
+}
+
+// Факт возврата у провайдера — единственный владелец возврата: дедуп по
+// providerRefundId (повторная доставка webhook не создаёт второго возврата),
+// накопление по заказу = Σ SUCCEEDED возвратов платежа.
+model PaymentRefund {
+  id               String  @id @default(cuid())
+  paymentId        String
+  payment          Payment @relation(fields: [paymentId], references: [id])
+  providerRefundId String  @unique
+  amountKopecks    Int
+  status           String  @default("SUCCEEDED") // PENDING | SUCCEEDED | CANCELED
+  reason           String?
+  actorId          String? // ADMIN, инициировавший возврат (null — webhook провайдера)
+  createdAt        DateTime @default(now())
+
+  @@index([paymentId])
+}
+
 // ============ БАЗА ЗНАНИЙ (RAG) ============
 // Фрагменты документов платформы; поиск — лексический (BM25-lite) в lib/rag.ts,
 // при переходе на pgvector колонка embedding добавляется к этой же таблице.
@@ -500,11 +602,14 @@ model Order {
   paymentMethod  String  @default("PLATFORM") // PLATFORM | DIRECT_BANK | DIRECT_CASH
   // статус оплаты — ОТДЕЛЕН от статуса заказа: прямой перевод подтверждает
   // кондитер, платформенный — webhook YooKassa; эскроу касается только PLATFORM
-  paymentStatus  String  @default("UNPAID")   // UNPAID | PAID | REFUNDED
+  paymentStatus  String  @default("UNPAID")   // UNPAID | PAID | PARTIAL_REFUNDED | REFUNDED
   paidAt         DateTime? // момент фиксации оплаты (любой маршрут)
   // агрегат исполнения дополнительных обязательств (волна 7):
   // PLANNED | IN_PROGRESS | COMPLETED — не зависит от статуса оплаты
   executionState String?
+  // проекция-снимок связи с Personal Moments (НЕ источник истины: связь —
+  // PersonalMomentOrderLink; metadata.personal_moment используется сверкой)
+  metadata       String  @default("{}") // JSON
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
@@ -518,6 +623,7 @@ model Order {
   payments           Payment[]
   directPaymentLogs  DirectPaymentLog[]
   executors          OrderExecutor[]
+  momentLinks        PersonalMomentOrderLink[]
 
   @@index([buyerId])
   @@index([confectionerId])

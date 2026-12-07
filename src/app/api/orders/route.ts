@@ -8,6 +8,7 @@ import { categoryKeyFromSlug, type Tariff } from '@/lib/finance/config'
 import { notify } from '@/lib/notify'
 import { statusLabel } from '@/lib/order-machine'
 import { resolveAvailableMethods, validateMethodForOrder } from '@/lib/payments/methods'
+import { attachMomentToOrder } from '@/lib/pm/moment-events'
 
 // Создание заказа из корзины или из принятого предложения.
 // Сервер самостоятельно проверяет наличие, цену и сроки — данные клиента о цене не принимаются.
@@ -27,8 +28,20 @@ export async function POST(request: NextRequest) {
         offerId: z.string().optional(),
         paymentMethod: z.enum(['PLATFORM', 'DIRECT_BANK', 'DIRECT_CASH']).optional(),
         idempotencyKey: z.string().optional(),
+        // Personal Moments: связка заказа с событием (каноническая связь —
+        // PersonalMomentOrderLink, проекция — metadata.personal_moment)
+        personalMomentId: z.string().optional(),
+        positionIds: z.array(z.string()).optional(),
       })
       .parse(await request.json())
+
+    // идемпотентность — ДО чтения корзины: повторная отправка того же чекаута
+    // (например, после потери ответа) возвращает существующий заказ, а не
+    // падает «Корзина пуста» и не запускает новую покупку
+    if (data.idempotencyKey) {
+      const existing = await db.order.findFirst({ where: { paymentId: data.idempotencyKey, buyerId: user.id } })
+      if (existing) return NextResponse.json({ order: existing, idempotent: true })
+    }
 
     let items: { titleSnapshot: string; priceKopecks: number; qty: number; productId?: string; isCustom: boolean }[] = []
     let confectionerId = ''
@@ -142,13 +155,11 @@ export async function POST(request: NextRequest) {
     const check = validateMethodForOrder(chosen, resolution)
     if (!check.ok) throw new ApiError(409, check.reason ?? 'Способ оплаты недоступен')
 
-    // идемпотентность: повторная отправка того же checkout не создаёт второй заказ
-    if (data.idempotencyKey) {
-      const existing = await db.order.findFirst({ where: { paymentId: data.idempotencyKey, buyerId: user.id } })
-      if (existing) return NextResponse.json({ order: existing, idempotent: true })
-    }
-
     const number = `CD-${Date.now().toString(36).toUpperCase()}${Math.floor(Math.random() * 1000).toString(36).toUpperCase()}`
+
+    // связка с Personal Moments готовится вне транзакции, исполняется внутри:
+    // сбой связи = сбой заказа, половинчатых состояний не остаётся
+    let momentSnapshot: Array<{ positionId: string; title: string; qty: number; priceKopecks: number }> | null = null
 
     const order = await db.$transaction(async (tx) => {
       const created = await tx.order.create({
@@ -181,6 +192,24 @@ export async function POST(request: NextRequest) {
         },
         include: { items: true },
       })
+
+      if (data.personalMomentId) {
+        try {
+          const attached = await attachMomentToOrder(tx, {
+            orderId: created.id,
+            buyerId: user.id,
+            amountKopecks: total,
+            momentId: data.personalMomentId,
+            positionIds: data.positionIds,
+          })
+          momentSnapshot = attached.snapshot
+        } catch (pmError) {
+          if (pmError instanceof Error && pmError.message === 'PM_NOT_FOUND') throw new ApiError(404, 'Событие праздника не найдено')
+          if (pmError instanceof Error && pmError.message === 'PM_OWNER_MISMATCH') throw new ApiError(403, 'Это событие принадлежит другому пользователю')
+          throw pmError
+        }
+      }
+
       if (!data.offerId) {
         // корзина очищается только после успешного создания заказа
         await tx.cartItem.deleteMany({ where: { userId: user.id } })
@@ -202,7 +231,10 @@ export async function POST(request: NextRequest) {
     await notify(confectionerId, 'Новый заказ', paymentNote, '/')
     await notify(user.id, 'Заказ создан', `Заказ ${order.number} (${statusLabel(order.status)}) создан. Завершите оплату.`, '/')
 
-    return NextResponse.json({ order })
+    return NextResponse.json({
+      order,
+      ...(data.personalMomentId ? { personalMoment: { momentId: data.personalMomentId, positions: momentSnapshot ?? [] } } : {}),
+    })
   } catch (error) {
     if (error instanceof z.ZodError) return NextResponse.json({ error: 'Проверьте данные оформления' }, { status: 400 })
     const { error: message, status } = handleApiError(error)

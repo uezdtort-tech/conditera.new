@@ -26,7 +26,7 @@ export type OrderStatusLike =
 export interface OrderPaymentLike {
   status: OrderStatusLike
   paymentMethod: string
-  paymentStatus: 'UNPAID' | 'PAID' | 'REFUNDED'
+  paymentStatus: 'UNPAID' | 'PAID' | 'PARTIAL_REFUNDED' | 'REFUNDED'
 }
 
 // ---------- матрица переходов платежа YooKassa ----------
@@ -133,12 +133,76 @@ export function mirrorLedgerLines(entries: LedgerEntryLike[]): LedgerLineLike[] 
   return lines
 }
 
-/** Заказ, к которому применим полный возврат платформенного платежа */
+/** Заказ, к которому применим возврат платформенного платежа (полный или частичный) */
 export function platformRefundAppliesToOrder(
   order: OrderPaymentLike & { completedAt?: Date | null }
 ): boolean {
   if (order.paymentMethod !== 'PLATFORM') return false
-  if (order.paymentStatus !== 'PAID') return false
+  if (order.paymentStatus !== 'PAID' && order.paymentStatus !== 'PARTIAL_REFUNDED') return false
   // возврат возможен до завершения заказа; после COMPLETED — только через спор
   return order.status !== 'COMPLETED' && order.status !== 'CANCELLED'
+}
+
+/**
+ * Пропорциональное зеркальное отражение проводки для ЧАСТИЧНОГО возврата.
+ * Каждая строка масштабируется по доле refund/total с распределением остатка
+ * (копейки floor → остаток к крупнейшим строкам), Σ линий = refund ровно,
+ * баланс debit=credit сохраняется.
+ */
+export function scaleLedgerLinesForPartialRefund(
+  entries: LedgerEntryLike[],
+  refundAmountKopecks: number,
+  paidTotalKopecks: number
+): LedgerLineLike[] {
+  if (refundAmountKopecks <= 0) throw new Error('scale: сумма возврата должна быть положительной')
+  if (paidTotalKopecks <= 0) throw new Error('scale: оплаченная сумма должна быть положительной')
+  if (refundAmountKopecks > paidTotalKopecks) throw new Error('scale: возврат превышает оплаченную сумму')
+  // масштабируем каждую строку пропорционально; после отражения направления
+  // сумма дебетовых и сумма кредитовых линий должна быть равна возврату —
+  // остаток от целочисленного деления распределяем ВНУТРИ каждого направления
+  const scaled = entries.map((e) => {
+    if (e.amountKopecks <= 0) throw new Error(`scale: некорректная сумма проводки ${e.accountCode}`)
+    return {
+      accountCode: e.accountCode,
+      direction: (e.direction === 'debit' ? 'credit' : 'debit') as 'debit' | 'credit',
+      amountKopecks: Math.floor((e.amountKopecks * refundAmountKopecks) / paidTotalKopecks),
+      original: e.amountKopecks,
+    }
+  })
+  for (const dir of ['debit', 'credit'] as const) {
+    const rows = scaled.filter((l) => l.direction === dir)
+    let remainder = refundAmountKopecks - rows.reduce((s, l) => s + l.amountKopecks, 0)
+    if (remainder < 0) throw new Error('scale: сумма линий превышает возврат')
+    rows.sort((a, b) => b.original - a.original)
+    for (let i = 0; remainder > 0; i = (i + 1) % rows.length) {
+      rows[i].amountKopecks += 1
+      remainder -= 1
+    }
+  }
+  const lines: LedgerLineLike[] = scaled.map((l) => ({
+    accountCode: l.accountCode,
+    direction: l.direction,
+    amountKopecks: l.amountKopecks,
+  }))
+  let debits = 0
+  let credits = 0
+  for (const l of lines) {
+    if (l.direction === 'debit') debits += l.amountKopecks
+    else credits += l.amountKopecks
+  }
+  if (debits !== credits || debits !== refundAmountKopecks) {
+    throw new Error(`scale: проводка не сбалансирована (${debits} ≠ ${credits}, ожидалось ${refundAmountKopecks})`)
+  }
+  return lines
+}
+
+/** Доля мастера в частичном возврате (эскроу списывается пропорционально). */
+export function masterPayoutShareKopecks(
+  masterPayoutKopecks: number,
+  refundAmountKopecks: number,
+  paidTotalKopecks: number
+): number {
+  if (paidTotalKopecks <= 0) return 0
+  const share = Math.floor((masterPayoutKopecks * refundAmountKopecks) / paidTotalKopecks)
+  return Math.max(0, Math.min(masterPayoutKopecks, share))
 }
