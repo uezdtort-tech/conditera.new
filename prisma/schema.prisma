@@ -44,6 +44,13 @@ model User {
   settingsAudits   SettingAuditLog[] @relation("SettingAuditActor")
   directConfirmed  DirectPaymentLog[] @relation("DirectPaymentConfirmed")
   platformSettingsUpdates PlatformSettings[] @relation("PlatformSettingsUpdater")
+  // волна 7: услуги/исполнители/закупки
+  ownedServices     Service[]        @relation("ServiceOwner")
+  serviceBookings   ServiceBooking[] @relation("ServiceBooker")
+  executorJobs      OrderExecutor[]  @relation("ExecutorJobs")
+  supplierItems     SupplierItem[]   @relation("SupplierItems")
+  purchasesMade     PurchaseOrder[]  @relation("PurchaseBuyer")
+  purchasesSupplied PurchaseOrder[]  @relation("PurchaseSupplier")
 
   @@index([role])
 }
@@ -164,6 +171,166 @@ model SocialPost {
 
   @@index([authorId])
   @@index([status])
+}
+
+// ============ ВОЛНА 7: УСЛУГИ, ИСПОЛНИТЕЛИ, ЗАКУПКИ ============
+
+// Каталог услуг платформы (аниматоры, площадки, декор, фото и т.д.)
+model Service {
+  id           String   @id @default(cuid())
+  ownerUserId  String
+  owner        User     @relation("ServiceOwner", fields: [ownerUserId], references: [id], onDelete: Cascade)
+  kind         String   // ANIMATOR_PROGRAM | VENUE | DECOR | PHOTO | CATERING | ...
+  title        String
+  description  String?
+  priceKopecks Int      @default(0)
+  durationMin  Int?     // длительность слота по умолчанию
+  city         String?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  bookings ServiceBooking[]
+
+  @@index([kind])
+  @@index([ownerUserId])
+}
+
+// Бронирование слота услуги. Пересечение активных слотов одной услуги
+// запрещено на уровне приложения (SQLite не умеет EXCLUSION-констрейнты;
+// на PostgreSQL-проде — tsrange && tsrange в миграции).
+model ServiceBooking {
+  id        String   @id @default(cuid())
+  serviceId String
+  service   Service  @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation("ServiceBooker", fields: [userId], references: [id])
+  startAt   DateTime
+  endAt     DateTime
+  status    String   @default("ACTIVE") // ACTIVE | CANCELLED
+  createdAt DateTime @default(now())
+
+  @@index([serviceId, status])
+  @@index([userId])
+}
+
+// Обязательство исполнителя в едином заказе (волна 7): аниматор, декоратор,
+// доставка и т.д. Отмена некритичного обязательства НЕ проваливает заказ.
+model OrderExecutor {
+  id             String    @id @default(cuid())
+  orderId        String
+  order          Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  role           String    // ANIMATOR | PHOTO | DECOR | DELIVERY | ... (реестр roles.ts)
+  kind           String    // ANIMATION | EQUIPMENT_RENTAL | HANDOVER | ...
+  executorUserId String?
+  executor       User?     @relation("ExecutorJobs", fields: [executorUserId], references: [id])
+  dueAt          DateTime?
+  status         String    @default("PENDING") // PENDING | ACCEPTED | IN_PROGRESS | DONE | CANCELLED
+  cancelReason   String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  reservation ResourceReservation?
+  events      OrderExecutorEvent[]
+
+  @@index([orderId])
+  @@index([executorUserId])
+}
+
+// События обязательства (аудит accept/start/done/cancel)
+model OrderExecutorEvent {
+  id         String   @id @default(cuid())
+  executorId String
+  executor   OrderExecutor @relation(fields: [executorId], references: [id], onDelete: Cascade)
+  action     String
+  actorId    String?
+  message    String?
+  createdAt  DateTime @default(now())
+
+  @@index([executorId])
+}
+
+// Резерв ресурса под обязательство (конфликт проверяется по resourceRef+kind)
+model ResourceReservation {
+  id           String   @id @default(cuid())
+  executorId   String   @unique
+  executor     OrderExecutor @relation(fields: [executorId], references: [id], onDelete: Cascade)
+  resourceKind String   // ANIMATOR | VENUE | EQUIPMENT | ROOM | ...
+  resourceRef  String   // идентификатор ресурса (id услуги или произвольный ref)
+  qty          Int      @default(1)
+  startAt      DateTime
+  endAt        DateTime
+  status       String   @default("ACTIVE") // ACTIVE | RELEASED
+  createdAt    DateTime @default(now())
+
+  @@index([resourceKind, resourceRef, status])
+}
+
+// Товар поставщика с остатками и резервами (закупки кондитера)
+model SupplierItem {
+  id           String   @id @default(cuid())
+  supplierId   String
+  supplier     User     @relation("SupplierItems", fields: [supplierId], references: [id], onDelete: Cascade)
+  title        String
+  unit         String   @default("шт")
+  priceKopecks Int      @default(0)
+  stockQty     Int      @default(0) // доступный остаток (без резервов)
+  reservedQty  Int      @default(0) // зарезервировано открытыми закупками
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  purchaseRows PurchaseRow[]
+
+  @@index([supplierId])
+}
+
+// Закупка кондитера у поставщика (жизненный цикл: RESERVED →
+// SUPPLIER_CONFIRMED → DELIVERED; отмена освобождает резерв)
+model PurchaseOrder {
+  id           String   @id @default(cuid())
+  buyerId      String   // кондитер-закупщик
+  buyer        User     @relation("PurchaseBuyer", fields: [buyerId], references: [id])
+  supplierId   String
+  supplier     User     @relation("PurchaseSupplier", fields: [supplierId], references: [id])
+  status       String   @default("RESERVED") // RESERVED | SUPPLIER_CONFIRMED | DELIVERED | CANCELLED
+  totalKopecks Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  rows PurchaseRow[]
+
+  @@index([buyerId])
+  @@index([supplierId])
+}
+
+model PurchaseRow {
+  id           String  @id @default(cuid())
+  orderId      String
+  order        PurchaseOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  itemId       String
+  item         SupplierItem  @relation(fields: [itemId], references: [id])
+  titleSnapshot String
+  unitSnapshot  String
+  priceKopecks  Int    // цена на момент закупки
+  qty           Int
+
+  @@index([orderId])
+}
+
+// Журнал движения склада: RESERVE | RELEASE | CONSUME (по одному
+// суммарному RELEASE/CONSUME на действие, чтобы не плодить записи)
+model StockJournal {
+  id        String   @id @default(cuid())
+  orderId   String   // id закупки
+  itemId    String?
+  direction String   // RESERVE | RELEASE | CONSUME
+  qty       Int      @default(0)
+  note      String?
+  createdAt DateTime @default(now())
+
+  @@index([orderId])
+  @@index([itemId])
 }
 
 // ============ БАЗА ЗНАНИЙ (RAG) ============
@@ -312,6 +479,9 @@ model Order {
   // кондитер, платформенный — webhook YooKassa; эскроу касается только PLATFORM
   paymentStatus  String  @default("UNPAID")   // UNPAID | PAID | REFUNDED
   paidAt         DateTime? // момент фиксации оплаты (любой маршрут)
+  // агрегат исполнения дополнительных обязательств (волна 7):
+  // PLANNED | IN_PROGRESS | COMPLETED — не зависит от статуса оплаты
+  executionState String?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
@@ -324,6 +494,7 @@ model Order {
   dispute   Dispute?
   payments           Payment[]
   directPaymentLogs  DirectPaymentLog[]
+  executors          OrderExecutor[]
 
   @@index([buyerId])
   @@index([confectionerId])

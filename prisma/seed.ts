@@ -177,6 +177,12 @@ async function main() {
         verified: true,
         minOrderKopecks: 400000,
         deliveryRadiusKm: 25,
+        // платёжная волна: реквизиты прямого перевода (маршрут Б)
+        bankDetails: 'Получатель: Анна Ветрова, Т-Банк, карта 2202 1577 9876 5432',
+        paymentInstruction: 'Перевод на карту, номер заказа в комментарии',
+        acceptPlatform: true,
+        acceptDirectBank: true,
+        acceptDirectCash: false,
         ratingAvg: 4.9,
         ratingCount: 46,
         ordersDone: 52,
@@ -338,6 +344,14 @@ async function main() {
           profile: { create: m.profile },
         },
       })
+    } else {
+      // профиль обновляем и для существующих мастеров: сид дополняется волнами
+      // (платёжные реквизиты, настройки приёма способов оплаты)
+      await db.confectionerProfile.upsert({
+        where: { userId: user.id },
+        create: { userId: user.id, ...m.profile },
+        update: m.profile,
+      })
     }
     masterIds[m.email] = user.id
     for (const p of m.products) {
@@ -400,6 +414,8 @@ async function main() {
   const extraAccounts = [
     { email: 'support@conditera.ru', name: 'Оператор поддержки', role: 'SUPPORT', password: 'support12345' },
     { email: 'courier@conditera.ru', name: 'Игорь Доставкин', role: 'COURIER', password: 'courier12345' },
+    { email: 'animators@conditera.ru', name: 'Агентство «Праздник в дом»', role: 'ANIMATOR_AGENCY', password: 'animators12345' },
+    { email: 'venue@conditera.ru', name: 'Площадка «Лофт Чердак»', role: 'SUPPLIER', password: 'venue12345' },
   ]
   for (const acc of extraAccounts) {
     const exists = await db.user.findUnique({ where: { email: acc.email } })
@@ -412,6 +428,53 @@ async function main() {
           role: acc.role,
         },
       })
+    }
+  }
+
+  // ============ УСЛУГИ И ТОВАРЫ ПОСТАВЩИКОВ (волна 7) ============
+  const animatorsUser = await db.user.findUnique({ where: { email: 'animators@conditera.ru' } })
+  const venueUser = await db.user.findUnique({ where: { email: 'venue@conditera.ru' } })
+  if (animatorsUser) {
+    await db.service.upsert({
+      where: { id: 'svc-seed-animators' },
+      create: {
+        id: 'svc-seed-animators',
+        ownerUserId: animatorsUser.id,
+        kind: 'ANIMATOR_PROGRAM',
+        title: 'Анимационная программа «Сказочный праздник»',
+        description: 'Часовая программа с играми, конкурсами и мастер-классом: 2 аниматора в костюмах.',
+        priceKopecks: 1200000,
+        durationMin: 90,
+        city: 'Москва',
+      },
+      update: {},
+    })
+  }
+  if (venueUser) {
+    await db.service.upsert({
+      where: { id: 'svc-seed-venue' },
+      create: {
+        id: 'svc-seed-venue',
+        ownerUserId: venueUser.id,
+        kind: 'VENUE',
+        title: 'Лофт для детского праздника (2 часа)',
+        description: 'Просторный лофт на 30 гостей: зона для аниматора, кухня, проектор.',
+        priceKopecks: 600000,
+        durationMin: 120,
+        city: 'Москва',
+      },
+      update: {},
+    })
+    // товары поставщика для закупок кондитеров
+    const items = [
+      { title: 'Сливки 33% (демо)', unit: 'л', priceKopecks: 45000, stockQty: 200 },
+      { title: 'Мука пшеничная в/с (демо)', unit: 'кг', priceKopecks: 6000, stockQty: 500 },
+    ]
+    for (const it of items) {
+      const exists = await db.supplierItem.findFirst({ where: { supplierId: venueUser.id, title: it.title } })
+      if (!exists) {
+        await db.supplierItem.create({ data: { supplierId: venueUser.id, ...it } })
+      }
     }
   }
 
