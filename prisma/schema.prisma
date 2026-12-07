@@ -590,6 +590,9 @@ model Order {
   promoDiscountKopecks       Int @default(0) // скидка промо, копейки
   promoPlatformShareKopecks  Int @default(0) // компенсация платформы из комиссии
   address        String?
+  // структурный снимок адреса доставки (value/city/street/house/fias) — безопасный
+  // переход от строки (ревизия адресной модели); старые заказы хранят только address
+  addressJson    String?
   deliveryDate   DateTime?
   deliverySlot   String?
   contactName    String?

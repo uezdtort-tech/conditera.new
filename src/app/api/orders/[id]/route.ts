@@ -5,6 +5,7 @@ import { requireUser, handleApiError, ApiError } from '@/lib/auth'
 import { canTransition, PRODUCTION_STAGES, type ActorRole, type OrderStatus } from '@/lib/order-machine'
 import { notify } from '@/lib/notify'
 import { recordLedger, paymentLines, completionLines, refundLines } from '@/lib/ledger'
+import { releaseMomentLinkOnCancel } from '@/lib/pm/moment-events'
 import { directConfirmAppliesToOrder } from '@/lib/payments/order-payment'
 
 async function getOrder(id: string, userId: string) {
@@ -120,6 +121,15 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
           await tx.confectionerProfile.update({
             where: { userId: order.confectionerId },
             data: { ordersDone: { increment: 1 } },
+          })
+        }
+        // Отмена ДО оплаты освобождает позиции плана праздника (линк ACTIVE→RELEASED);
+        // после оплаты связку освобождает recordRefundJournal при полном возврате
+        if (next === 'CANCELLED' && order.paymentStatus === 'UNPAID') {
+          await releaseMomentLinkOnCancel(tx, {
+            orderId: order.id,
+            metadataJson: order.metadata,
+            reason: body.reason ?? null,
           })
         }
         const updatedOrder = await tx.order.update({

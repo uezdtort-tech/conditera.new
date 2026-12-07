@@ -8,6 +8,7 @@ import { categoryKeyFromSlug, type Tariff } from '@/lib/finance/config'
 import { notify } from '@/lib/notify'
 import { statusLabel } from '@/lib/order-machine'
 import { resolveAvailableMethods, validateMethodForOrder } from '@/lib/payments/methods'
+import { sanitizeStructuredAddress } from '@/lib/address'
 import { attachMomentToOrder } from '@/lib/pm/moment-events'
 
 // Создание заказа из корзины или из принятого предложения.
@@ -19,6 +20,7 @@ export async function POST(request: NextRequest) {
       .object({
         deliveryType: z.enum(['DELIVERY', 'PICKUP']),
         address: z.string().optional(),
+        addressStructured: z.unknown().optional(), // разбор адреса (lib/address) — валидируется сервером
         deliveryDate: z.string().optional(),
         deliverySlot: z.string().optional(),
         contactName: z.string().optional(),
@@ -176,6 +178,12 @@ export async function POST(request: NextRequest) {
           masterPayoutKopecks: masterPayout,
           deliveryType: data.deliveryType,
           address: data.deliveryType === 'DELIVERY' ? data.address : null,
+          addressJson: (() => {
+            // структурный адрес пишется только для доставки; неразбираемый — просто строка
+            if (data.deliveryType !== 'DELIVERY') return null
+            const structured = sanitizeStructuredAddress(data.addressStructured)
+            return structured ? JSON.stringify(structured) : null
+          })(),
           deliveryDate: data.deliveryDate ? new Date(data.deliveryDate) : null,
           deliverySlot: data.deliverySlot,
           contactName: data.contactName,
