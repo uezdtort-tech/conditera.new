@@ -221,11 +221,32 @@ export interface CakeRequest {
 
 export interface ChatMessage {
   id: string
-  senderId: string
+  senderId: string | null // null у системных сообщений ИИ-помощника (isSystem)
   text: string
   isSystem: boolean
+  mediaUrl?: string | null
+  readAt?: string | null
   createdAt: string
   sender?: { id: string; name: string; role: string }
+}
+
+// Карточка публикации в соцсети (конвейер: карточка → согласование админа → публикация)
+export interface SocialPostInfo {
+  id: string
+  authorId: string
+  author?: { id: string; name: string }
+  targetType: 'PRODUCT' | 'NEWS' | 'CUSTOM'
+  targetId?: string | null
+  caption: string
+  mediaUrl?: string | null
+  channels: string[] // ['VK', 'TELEGRAM']
+  status: 'DRAFT' | 'ON_REVIEW' | 'APPROVED' | 'REJECTED' | 'SCHEDULED' | 'PUBLISHED'
+  scheduledAt?: string | null
+  reviewedAt?: string | null
+  reviewComment?: string | null
+  publishedAt?: string | null
+  externalUrls?: Record<string, string>
+  createdAt: string
 }
 
 export interface Review {

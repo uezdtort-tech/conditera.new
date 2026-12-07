@@ -11,7 +11,7 @@
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:reset": "prisma migrate reset",
-    "test": "vitest run src/lib/finance",
+    "test": "vitest run src/lib",
     "db:deploy:prod": "prisma migrate deploy --schema prisma/schema.postgresql.prisma",
     "db:generate:prod": "prisma generate --schema prisma/schema.postgresql.prisma"
   },

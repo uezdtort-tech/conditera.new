@@ -49,6 +49,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { SocialPostsPanel } from '@/components/social-posts-panel'
 import { Switch } from '@/components/ui/switch'
 import {
   Table,
@@ -67,6 +68,7 @@ const TABS: { id: string; label: string }[] = [
   { id: 'products', label: 'Каталог' },
   { id: 'orders', label: 'Заказы' },
   { id: 'requests', label: 'Заявки' },
+  { id: 'social', label: 'Публикации' },
   { id: 'finance', label: 'Финансы' },
   { id: 'profile', label: 'Профиль' },
 ]
@@ -188,6 +190,8 @@ function MiniChat({
   const [loading, setLoading] = useState(true)
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
+  const [assistantMode, setAssistantMode] = useState(false)
+  const [asking, setAsking] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -195,6 +199,8 @@ function MiniChat({
         `/api/messages?${chatParam}=${chatId}`
       )
       setMessages(data.messages)
+      // открытый чат считаем прочитанным (fire-and-forget)
+      api('/api/messages', { method: 'PATCH', body: { [chatParam]: chatId } }).catch(() => {})
     } catch {
       toast.error('Не удалось загрузить сообщения')
     } finally {
@@ -204,11 +210,29 @@ function MiniChat({
 
   useEffect(() => {
     void load()
+    setAssistantMode(false)
   }, [load])
 
   const send = async () => {
     const trimmed = text.trim()
     if (!trimmed) return
+    if (assistantMode) {
+      setAsking(true)
+      try {
+        await api('/api/assistant/ask', {
+          method: 'POST',
+          body: { question: trimmed, ...(chatParam === 'requestId' ? { requestId: chatId } : {}) },
+        })
+        setText('')
+        setAssistantMode(false)
+        await load()
+      } catch (err) {
+        toast.error(err instanceof ApiClientError ? err.message : 'Помощник не ответил, попробуйте ещё раз')
+      } finally {
+        setAsking(false)
+      }
+      return
+    }
     setSending(true)
     try {
       await api('/api/messages', { method: 'POST', body: { [chatParam]: chatId, text: trimmed } })
@@ -226,7 +250,21 @@ function MiniChat({
       <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="text-foreground">{title}</DialogTitle>
-          <DialogDescription>Чат с покупателем</DialogDescription>
+          <DialogDescription className="flex items-center justify-between gap-2">
+            <span>Чат с покупателем</span>
+            {chatParam === 'requestId' && (
+              <button
+                type="button"
+                onClick={() => setAssistantMode((v) => !v)}
+                className={`rounded-full px-2.5 py-1 text-xs transition-colors ${
+                  assistantMode ? 'bg-primary text-white' : 'border border-border text-muted-foreground hover:text-foreground'
+                }`}
+                title="Ответы по правилам платформы из базы знаний"
+              >
+                🤖 {assistantMode ? 'Режим помощника' : 'Спросить помощника'}
+              </button>
+            )}
+          </DialogDescription>
         </DialogHeader>
         <div className="max-h-80 min-h-40 flex-1 space-y-3 overflow-y-auto rounded-lg bg-muted/50 p-3">
           {loading ? (
@@ -239,21 +277,30 @@ function MiniChat({
           ) : (
             messages.map((m) => {
               const own = m.senderId === currentUserId
+              if (m.isSystem) {
+                return (
+                  <p key={m.id} className="text-center text-xs italic text-muted-foreground whitespace-pre-line">
+                    {m.text}
+                  </p>
+                )
+              }
               return (
                 <div key={m.id} className={`flex ${own ? 'justify-end' : 'justify-start'}`}>
                   <div
                     className={`max-w-[80%] rounded-2xl px-3 py-2 text-sm ${
-                      m.isSystem
-                        ? 'bg-muted text-muted-foreground'
-                        : own
-                          ? 'bg-primary text-white'
-                          : 'bg-muted text-foreground'
+                      own
+                        ? 'bg-primary text-white'
+                        : 'bg-muted text-foreground'
                     }`}
                   >
-                    {!own && !m.isSystem && m.sender && (
+                    {!own && m.sender && (
                       <p className="mb-0.5 text-xs font-semibold opacity-70">{m.sender.name}</p>
                     )}
                     <p className="whitespace-pre-wrap break-words">{m.text}</p>
+                    {m.mediaUrl && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={m.mediaUrl} alt="Вложение" className="mt-2 max-h-40 rounded-lg border border-border object-cover" />
+                    )}
                     <p className={`mt-1 text-[10px] ${own ? 'text-white/70' : 'text-muted-foreground'}`}>
                       {formatDateTime(m.createdAt)}
                     </p>
@@ -273,12 +320,12 @@ function MiniChat({
           <Input
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder="Сообщение…"
+            placeholder={assistantMode ? 'Спросите помощника о правилах платформы…' : 'Сообщение…'}
             className="flex-1"
           />
           <Button
             type="submit"
-            disabled={sending || !text.trim()}
+            disabled={sending || asking || !text.trim()}
             className="h-11 bg-primary hover:bg-primary-hover"
           >
             Отправить
@@ -1444,6 +1491,9 @@ export function CabinetView({ initialTab }: { initialTab?: string }) {
           )}
         </div>
       )}
+
+      {/* ---------- ПУБЛИКАЦИИ В СОЦСЕТИ ---------- */}
+      {tab === 'social' && <SocialPostsPanel />}
 
       {/* ---------- ФИНАНСЫ ---------- */}
       {tab === 'finance' && (

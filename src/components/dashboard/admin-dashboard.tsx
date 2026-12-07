@@ -51,6 +51,7 @@ const TABS = [
   { id: 'overview', label: 'Обзор' },
   { id: 'users', label: 'Пользователи' },
   { id: 'verifications', label: 'Верификация' },
+  { id: 'publications', label: 'Публикации' },
   { id: 'disputes', label: 'Споры' },
   { id: 'finance', label: 'Финансы' },
 ]
@@ -170,6 +171,7 @@ export function AdminDashboard() {
       )}
       {tab === 'users' && <UsersTab />}
       {tab === 'verifications' && <VerificationsTab onDone={() => overview.retry()} />}
+      {tab === 'publications' && <PublicationsTab onDone={() => overview.retry()} />}
       {tab === 'disputes' && (
         <DisputesTab
           disputes={disputes.data?.disputes ?? null}
@@ -544,6 +546,217 @@ function VerificationsTab({ onDone }: { onDone: () => void }) {
 }
 
 // ---------- Споры ----------
+
+// ---------- Публикации в соцсети: согласование карточек ----------
+
+interface AdminSocialPost {
+  id: string
+  authorId: string
+  author?: { id: string; name: string }
+  targetType: string
+  caption: string
+  mediaUrl?: string | null
+  channels: string
+  status: string
+  scheduledAt?: string | null
+  reviewComment?: string | null
+  externalUrls?: string | null
+  createdAt: string
+}
+
+const POST_STATUS_BADGE: Record<string, { text: string; className: string }> = {
+  DRAFT: { text: 'Черновик', className: 'bg-muted text-muted-foreground' },
+  ON_REVIEW: { text: 'На согласовании', className: 'bg-amber-100 text-amber-800' },
+  APPROVED: { text: 'Согласована', className: 'bg-green-100 text-green-800' },
+  REJECTED: { text: 'Отклонена', className: 'bg-red-100 text-red-700' },
+  SCHEDULED: { text: 'Запланирована', className: 'bg-blue-100 text-blue-800' },
+  PUBLISHED: { text: 'Опубликована', className: 'bg-primary/10 text-primary' },
+}
+
+function PublicationsTab({ onDone }: { onDone: () => void }) {
+  const { data, loading, error, retry } = useTabData<{ posts: AdminSocialPost[] }>('publications', 'publications', '/api/social-posts?scope=all')
+  const [busy, setBusy] = useState<string | null>(null)
+  const [scheduleFor, setScheduleFor] = useState<string | null>(null)
+  const [scheduleAt, setScheduleAt] = useState('')
+
+  const posts = data?.posts ?? []
+  const pending = posts.filter((p) => p.status === 'ON_REVIEW')
+
+  const act = async (id: string, action: 'approve' | 'reject' | 'publish' | 'schedule', comment?: string) => {
+    setBusy(id)
+    try {
+      if (action === 'publish') {
+        const res = await fetch(`/api/social-posts/${id}/publish`, { method: 'POST' })
+        const json = (await res.json()) as { published?: boolean; note?: string; error?: string; results?: Array<{ channel: string; ok: boolean; skipped?: boolean; reason?: string; url?: string }> }
+        if (!res.ok) throw new Error(json.error || 'Не удалось опубликовать')
+        if (json.published) {
+          toast.success('Карточка опубликована')
+        } else {
+          const reasons = (json.results ?? []).map((r) => `${r.channel}: ${r.reason}`).join('; ')
+          toast.warning(`Каналы не настроены. ${reasons || json.note || ''}`)
+        }
+      } else {
+        const res = await fetch(`/api/social-posts/${id}/review`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(
+            action === 'schedule'
+              ? { action, scheduledAt: scheduleAt ? new Date(scheduleAt).toISOString() : undefined }
+              : { action, comment },
+          ),
+        })
+        const json = (await res.json()) as { error?: string }
+        if (!res.ok) throw new Error(json.error || 'Не удалось изменить статус')
+        toast.success(action === 'approve' ? 'Карточка согласована' : action === 'reject' ? 'Карточка отклонена' : 'Публикация запланирована')
+      }
+      setScheduleFor(null)
+      setScheduleAt('')
+      retry()
+      onDone()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Сбой действия')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  if (loading) return <LoadingState rows={4} />
+  if (error) return <ErrorState message={error} onRetry={retry} />
+
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-muted-foreground">
+        Конвейер публикаций: карточка автора → согласование здесь → выход в соцсети (сразу или по расписанию планировщиком).
+      </p>
+
+      {pending.length === 0 ? (
+        <EmptyState title="Очередь пуста" description="Новых карточек на согласовании нет." />
+      ) : (
+        pending.map((p) => {
+          const badge = POST_STATUS_BADGE[p.status]
+          let channels: string[] = []
+          try {
+            channels = JSON.parse(p.channels) as string[]
+          } catch {}
+          return (
+            <Card key={p.id}>
+              <CardHeader className="pb-2">
+                <CardTitle className="flex flex-wrap items-center gap-2 text-sm">
+                  <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${badge?.className}`}>{badge?.text ?? p.status}</span>
+                  <span className="text-muted-foreground">{p.author?.name ?? p.authorId}</span>
+                  <span className="text-xs text-muted-foreground">· {formatDateTime(p.createdAt)} · {channels.join(', ')}</span>
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <p className="whitespace-pre-wrap break-words text-sm">{p.caption}</p>
+                {p.mediaUrl && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={p.mediaUrl} alt="Карточка публикации" className="max-h-44 rounded-lg border" />
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" disabled={busy === p.id} onClick={() => act(p.id, 'approve')}>
+                    <BadgeCheck className="mr-1 h-4 w-4" /> Согласовать
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy === p.id}
+                    onClick={() => {
+                      const comment = window.prompt('Комментарий автору (необязательно):') ?? undefined
+                      void act(p.id, 'reject', comment || undefined)
+                    }}
+                  >
+                    <ShieldAlert className="mr-1 h-4 w-4" /> Отклонить
+                  </Button>
+                  <Button size="sm" variant="outline" disabled={busy === p.id} onClick={() => setScheduleFor(scheduleFor === p.id ? null : p.id)}>
+                    Запланировать
+                  </Button>
+                  <Button size="sm" disabled={busy === p.id} onClick={() => act(p.id, 'approve').then(() => act(p.id, 'publish'))}>
+                    <ScrollText className="mr-1 h-4 w-4" /> Согласовать и опубликовать
+                  </Button>
+                </div>
+                {scheduleFor === p.id && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input type="datetime-local" value={scheduleAt} onChange={(e) => setScheduleAt(e.target.value)} className="w-60" />
+                    <Button size="sm" disabled={busy === p.id || !scheduleAt} onClick={() => act(p.id, 'schedule')}>
+                      Отложить на выбранное время
+                    </Button>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )
+        })
+      )}
+
+      {posts.some((p) => p.status !== 'ON_REVIEW') && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm">История карточек</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Автор</TableHead>
+                  <TableHead>Статус</TableHead>
+                  <TableHead>Каналы</TableHead>
+                  <TableHead>Обновлено</TableHead>
+                  <TableHead>Действие</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {posts.filter((p) => p.status !== 'ON_REVIEW').map((p) => {
+                  const badge = POST_STATUS_BADGE[p.status]
+                  let channels: string[] = []
+                  try {
+                    channels = JSON.parse(p.channels) as string[]
+                  } catch {}
+                  const urls = p.externalUrls ? (JSON.parse(p.externalUrls) as Record<string, string>) : {}
+                  return (
+                    <TableRow key={p.id}>
+                      <TableCell className="text-xs">{p.author?.name ?? p.authorId}</TableCell>
+                      <TableCell>
+                        <span className={`rounded-full px-2 py-0.5 text-xs ${badge?.className}`}>{badge?.text ?? p.status}</span>
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        {channels.join(', ')}
+                        {Object.values(urls).length > 0 && (
+                          <>
+                            <br />
+                            {Object.entries(urls).map(([ch, url]) => (
+                              <a key={ch} href={url} target="_blank" rel="noreferrer" className="text-xs text-primary underline">{ch}</a>
+                            ))}
+                          </>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground">{formatDateTime(p.createdAt)}</TableCell>
+                      <TableCell>
+                        {p.status === 'APPROVED' && (
+                          <Button size="sm" variant="outline" disabled={busy === p.id} onClick={() => act(p.id, 'publish')}>
+                            Опубликовать
+                          </Button>
+                        )}
+                        {p.status === 'SCHEDULED' && (
+                          <span className="text-xs text-muted-foreground">
+                            {p.scheduledAt ? `выход: ${formatDateTime(p.scheduledAt)}` : 'ожидает времени'}
+                          </span>
+                        )}
+                        {p.status === 'REJECTED' && p.reviewComment && (
+                          <span className="text-xs text-red-700">{p.reviewComment}</span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  )
+}
 
 function DisputesTab({
   disputes,

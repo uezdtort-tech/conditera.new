@@ -18,6 +18,7 @@ model User {
   role         String   @default("BUYER") // значение из реестра src/lib/roles.ts (BUYER | CONFECTIONER | ADMIN | ...)
   city         String?
   pdnConsentAt DateTime? // момент акцепта согласия на обработку ПДн (152-ФЗ)
+  telegramChatId String? @unique // привязанный чат Telegram (вводится через /api/telegram/link + /start код)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
@@ -38,8 +39,68 @@ model User {
   orderMedia     OrderMedia[]
   ledgerActor    FinancialTransaction[]
   fillings       Filling[]
+  telegramCodes  TelegramLinkCode[]
+  socialPosts    SocialPost[] @relation("SocialPostAuthor")
 
   @@index([role])
+}
+
+// ============ TELEGRAM-БОТ ============
+
+model TelegramLinkCode {
+  id        String    @id @default(cuid())
+  code      String    @unique // одноразовый код привязки, выдаётся в кабинете
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+// ============ ПУБЛИКАЦИИ В СОЦСЕТИ ============
+// Конвейер: карточка создаётся в проекте (DRAFT/ON_REVIEW) → согласование
+// администратора (APPROVED/REJECTED) → публикация или отложенная публикация
+// (SCHEDULED) → PUBLISHED с внешними ссылками.
+
+model SocialPost {
+  id            String    @id @default(cuid())
+  authorId      String
+  author        User      @relation("SocialPostAuthor", fields: [authorId], references: [id], onDelete: Cascade)
+  targetType    String    // PRODUCT | NEWS | CUSTOM (карточка без привязки к сущности)
+  targetId      String?
+  caption       String    // текст поста
+  mediaUrl      String?   // изображение карточки (public/uploads)
+  channels      String    // JSON-массив: ["VK","TELEGRAM"]
+  status        String    @default("ON_REVIEW") // DRAFT | ON_REVIEW | APPROVED | REJECTED | SCHEDULED | PUBLISHED
+  scheduledAt   DateTime?
+  reviewerId    String?
+  reviewedAt    DateTime?
+  reviewComment String?
+  publishedAt   DateTime?
+  externalUrls  String?   // JSON: { VK?: string, TELEGRAM?: string }
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([authorId])
+  @@index([status])
+}
+
+// ============ БАЗА ЗНАНИЙ (RAG) ============
+// Фрагменты документов платформы; поиск — лексический (BM25-lite) в lib/rag.ts,
+// при переходе на pgvector колонка embedding добавляется к этой же таблице.
+
+model KnowledgeChunk {
+  id         String   @id @default(cuid())
+  source     String   // имя документа-источника, напр. "faq.md"
+  chunkIndex Int
+  title      String?  // заголовок раздела, из которого взят фрагмент
+  text       String
+  createdAt  DateTime @default(now())
+
+  @@unique([source, chunkIndex])
+  @@index([source])
 }
 
 model Session {
@@ -301,14 +362,16 @@ model RequestOffer {
 
 model Message {
   id        String   @id @default(cuid())
-  senderId  String
-  sender    User     @relation(fields: [senderId], references: [id])
+  senderId  String?  // null для системных сообщений (ИИ-помощник, isSystem = true)
+  sender    User?    @relation(fields: [senderId], references: [id])
   requestId String?
   request   CakeRequest? @relation(fields: [requestId], references: [id], onDelete: Cascade)
   orderId   String?
   order     Order?   @relation(fields: [orderId], references: [id], onDelete: Cascade)
   text      String
   isSystem  Boolean  @default(false)
+  mediaUrl  String?  // вложение-изображение (public/uploads через storage.ts)
+  readAt    DateTime? // отметка «прочитано» получателем
   createdAt DateTime @default(now())
 
   @@index([requestId])

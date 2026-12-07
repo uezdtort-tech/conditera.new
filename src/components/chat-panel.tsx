@@ -15,16 +15,11 @@ export function ChatPanel({ orderId, requestId, compact }: { orderId?: string; r
   const [loading, setLoading] = useState(true)
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
+  const [assistantMode, setAssistantMode] = useState(false)
+  const [asking, setAsking] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
 
   const query = orderId ? `orderId=${encodeURIComponent(orderId)}` : requestId ? `requestId=${encodeURIComponent(requestId)}` : null
-
-  // Сброс состояния при смене чата — паттерн «adjusting state during render».
-  const [prevQuery, setPrevQuery] = useState(query)
-  if (query !== prevQuery) {
-    setPrevQuery(query)
-    setLoading(true)
-  }
 
   const load = useCallback(async () => {
     if (!query) return
@@ -39,10 +34,18 @@ export function ChatPanel({ orderId, requestId, compact }: { orderId?: string; r
   }, [query])
 
   useEffect(() => {
+    setLoading(true)
+    setAssistantMode(false)
     load()
     const timer = setInterval(load, 5000)
     return () => clearInterval(timer)
   }, [load])
+
+  // открытая переписка считается прочитанной (fire-and-forget)
+  useEffect(() => {
+    if (!query || loading) return
+    api('/api/messages', { method: 'PATCH', body: Object.fromEntries(new URLSearchParams(query)) }).catch(() => {})
+  }, [query, loading, messages.length])
 
   useEffect(() => {
     const el = scrollRef.current
@@ -52,7 +55,8 @@ export function ChatPanel({ orderId, requestId, compact }: { orderId?: string; r
   const send = async (e: React.FormEvent) => {
     e.preventDefault()
     const value = text.trim()
-    if (!value || sending) return
+    if (!value || sending || asking) return
+    if (assistantMode) return askAssistant(value)
     setSending(true)
     try {
       await api('/api/messages', { method: 'POST', body: { orderId, requestId, text: value } })
@@ -65,10 +69,37 @@ export function ChatPanel({ orderId, requestId, compact }: { orderId?: string; r
     }
   }
 
+  // вопрос ИИ-помощнику: ответ приходит системным сообщением (isSystem) в этот же чат
+  const askAssistant = async (question: string) => {
+    setAsking(true)
+    try {
+      await api('/api/assistant/ask', { method: 'POST', body: { question, requestId } })
+      setText('')
+      await load()
+      setAssistantMode(false)
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : 'Помощник не ответил, попробуйте ещё раз')
+    } finally {
+      setAsking(false)
+    }
+  }
+
   return (
     <div className="flex flex-col rounded-xl border border-border bg-muted/50">
-      <div className="border-b border-border px-4 py-2.5">
+      <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
         <h3 className="text-sm font-semibold text-foreground">Чат</h3>
+        {requestId && (
+          <button
+            type="button"
+            onClick={() => setAssistantMode((v) => !v)}
+            className={`rounded-full px-2.5 py-1 text-xs transition-colors ${
+              assistantMode ? 'bg-primary text-white' : 'border border-border text-muted-foreground hover:text-foreground'
+            }`}
+            title="Ответы по правилам платформы из базы знаний"
+          >
+            🤖 {assistantMode ? 'Режим помощника' : 'Спросить помощника'}
+          </button>
+        )}
       </div>
       <div
         ref={scrollRef}
@@ -89,7 +120,7 @@ export function ChatPanel({ orderId, requestId, compact }: { orderId?: string; r
             {messages.map((m) => {
               if (m.isSystem) {
                 return (
-                  <p key={m.id} className="text-center text-xs italic text-muted-foreground">
+                  <p key={m.id} className="text-center text-xs italic text-muted-foreground whitespace-pre-line">
                     {m.text} · {formatDateTime(m.createdAt)}
                   </p>
                 )
@@ -99,6 +130,7 @@ export function ChatPanel({ orderId, requestId, compact }: { orderId?: string; r
                 <div key={m.id} className={`flex flex-col ${own ? 'items-end' : 'items-start'}`}>
                   <span className="mb-0.5 text-[11px] text-muted-foreground">
                     {m.sender?.name ?? 'Пользователь'} · {formatDateTime(m.createdAt)}
+                    {own && (m.readAt ? ' ✓✓' : ' ✓')}
                   </span>
                   <div
                     className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-sm break-words ${
@@ -106,6 +138,14 @@ export function ChatPanel({ orderId, requestId, compact }: { orderId?: string; r
                     }`}
                   >
                     {m.text}
+                    {m.mediaUrl && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={m.mediaUrl}
+                        alt="Вложение"
+                        className="mt-2 max-h-48 rounded-lg border border-border object-cover"
+                      />
+                    )}
                   </div>
                 </div>
               )
@@ -117,11 +157,11 @@ export function ChatPanel({ orderId, requestId, compact }: { orderId?: string; r
         <Input
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Введите сообщение…"
+          placeholder={assistantMode ? 'Спросите помощника о правилах платформы…' : 'Введите сообщение…'}
           className="flex-1"
         />
-        <Button type="submit" disabled={sending || !text.trim()} className="bg-primary hover:bg-primary-hover">
-          {sending ? '…' : 'Отправить'}
+        <Button type="submit" disabled={sending || asking || !text.trim()} className="bg-primary hover:bg-primary-hover">
+          {sending || asking ? '…' : assistantMode ? 'Спросить' : 'Отправить'}
         </Button>
       </form>
     </div>
