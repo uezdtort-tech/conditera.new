@@ -378,3 +378,83 @@ erDiagram
   `getProductPriceAt` на журнале.
 - Инвариант владения (lib/ownership.test.ts) дополнен: `ordersCount`/галерея —
   писатели зафиксированы.
+
+---
+
+## 11. Реестр фактических обращений (трассировка кода, не названия таблиц)
+
+Генератор scripts/gen-access-registry.mjs сканирует src/app/api/**/route.ts и
+сопоставляет маршрутам реальные обращения db.<model>.<op> → docs/domain/access-registry.md
+(68 маршрутов, R/C/U/D, счётчик $transaction). Именование legacy отображено на
+фактические модули:
+
+| Legacy-домен | Фактические маршруты/модули | Ключевые модели: писатели |
+| --- | --- | --- |
+| Seller Onboarding | /api/confectioner/profile, /payment-settings, /upload, /admin/users | ConfectionerProfile: profile (C/U), payment-settings (U), admin/users (C/U — verified-флаг, отдельный факт) |
+| Identity | /api/auth/* (9), /api/telegram/* | User (login R, register C/U, email-сценарии U), EmailActionToken (C/R/U), TelegramLinkCode |
+| Catalog | /api/catalog/*, /cart, /favorites, /fillings, /confectioner/products | Product (products C/U/D), CartItem (cart C/U/D), Review (orders/[id]/review C — писатель один) |
+| Personal Moments | /api/personal-moments/* + orders POST + payments webhook/refund | PersonalMoment*, PersonalMomentOrderLink: attach (C), release/cancel (U), reconcile (U) — через lib/pm/moment-events |
+| Delivery / Execution | /api/orders (deliveryType/date/slot, handoverCode), /api/orders/[id]/executors, /api/services | OrderExecutor (executors C/U), ResourceReservation (executors C/D), Service/ServiceBooking (services C/U) |
+
+Наблюдения трассировки:
+1. Писатели по-прежнему уникальны — инвариант владения (ownership.test.ts, 15 правил)
+   падает при появлении второго писателя; реестр — источник для его пополнения.
+2. Кросс-доменные чтения ожидаемы (products читает orderItem при удалении; orders
+   читает confectionerProfile при выборе метода оплаты) — чтения не ограничиваем.
+3. /api/dadata/* (3 маршрута) не имеют ни одного клиента в src — мёртвая поверхность
+   до подключения виджетов подсказок (см. §12–§13).
+
+## 12. Единая модель реквизитов: владельцы фактов
+
+В наследной БД реквизиты размазаны (profiles.legal_info, confectioners.legalInfo,
+organization_verifications). В пересобранной схеме дублей НЕТ — владелец один:
+**ConfectionerProfile**: `inn`, `legalForm`, `innVerifiedAt` (подтверждение ИНН),
+`bankDetails`, `paymentInstruction` (реквизиты маршрута Б), `acceptPlatform/
+acceptDirectBank/acceptDirectCash` (маршруты оплаты).
+
+| Бизнес-факт | Владелец | Как подтверждается |
+| --- | --- | --- |
+| «ИНН принадлежит продавцу» | сервер | контрольная сумма isValidInn (исправлено: клиентский флаг innVerified удалён, битый ИНН → 400); следующий шаг — живая проверка DaData party (suggestParty) с записью ответа |
+| «Юрформа» | сервер + продавец | legalForm задаёт продавец, сверяется с DaData party при live-проверке |
+| «Куда платить напрямую» | продавец | bankDetails/paymentInstruction — вручную, ответственность продавца |
+| «Админ-верификация профиля» | админ | admin/users (verified) — отдельный факт, не путать с ИНН |
+
+Роуты /api/dadata/party|bank|address готовы (rate-limit, fallback-режим без сети),
+но UI их не вызывает — подключение виджетов в фазе онбординга.
+
+## 13. Адресная модель: трасса и безопасный переход
+
+Трасса строки адреса: ввод (checkout / конструктор заявки) → `Order.address` /
+`CakeRequest.address` → доставка (deliveryType DELIVERY|PICKUP, deliveryDate,
+deliverySlot, deliveryFee) → получение (handoverCode READY) → административная
+обработка (admin/overview читает заказы; delivery — роль OrderExecutor).
+
+Безопасный переход к структуре (реализовано):
+- `Order.addressJson` — ДОБАВИТЕЛЬНОЕ nullable-поле (ALTER TABLE, db push):
+  старые заказы не тронуты, строка остаётся каноническим отображением;
+- при создании заказа сервер валидирует `addressStructured` через
+  `sanitizeStructuredAddress` (lib/address: value/city/street/house/fias, strict);
+  битая структура → сохраняем только строку, невалидные ключи отбрасываются;
+- PICKUP addressJson не пишет; пишется только для DELIVERY;
+- нормализация подсказок — `normalizeAddress` в lib/dadata (live | fallback),
+  роут /api/dadata/address ждёт подключения виджета на чекауте;
+- `CakeRequest.address` остаётся строкой — заявка это черновик, структурируется
+  при переходе в заказ.
+План фазы 2: виджет подсказок на чекауте → клиент шлёт addressStructured;
+backfill старых заказов не требуется (адрес на момент сделки уже в снимке).
+
+## 14. Personal Moments: полный жизненный цикл
+
+| Стадия | Владелец/механизм | Факт |
+| --- | --- | --- |
+| Согласование | requests + offers | RequestOffer.status ACCEPTED при прямом заказе |
+| Актуальная цена | снимки | разбивка оффера в копейках → OrderItem.priceKopecks; ссылки на каталог не переживают сделку |
+| Доступность | executors + ResourceReservation | бронь ресурса за исполнителем на слот (создание/снятие в executors-роутах) |
+| Подтверждение и заказ | orders POST → attachMomentToOrder | линк PersonalMomentOrderLink (ACTIVE, positionIdsJson, amountKopecks) + metadata снимок + событие ORDER_CREATED; дедуп UNIQUE(momentId,type,providerOperationId) |
+| Платёж | payments webhook / DirectPaymentLog | PAYMENT_CONFIRMED в журнале PM; маршрут Б без проводок ledger |
+| Отмена до оплаты | orders/[id] cancel (paymentStatus UNPAID) → releaseMomentLinkOnCancel (исправлено) | линк ACTIVE→RELEASED, позиции isActive=true, событие ORDER_CANCELLED; повторная отмена 409 |
+| Возврат после оплаты | claimProviderRefund → recordRefundJournal | частичный возврат НЕ освобождает позиции; полный → RELEASED + isActive + ORDER_FULLY_REFUNDED; расхождения → ORDER_RECONCILIATION_NEEDED, восстановление → LINK_RESTORED |
+| Сверка | personal-moments/reconcile | rebuild производных из фактов (журнал + линки), не «починка на месте» |
+
+Инвариант жизненного цикла: позиция плана свободна ⇔ не покрыта линком со
+статусом ACTIVE; события PM — журнал бизнес-фактов, дедуп по операции провайдера.
