@@ -24,6 +24,7 @@ export type MomentEventType =
   | 'ORDER_FULLY_REFUNDED'
   | 'LINK_RESTORED'
   | 'ORDER_RECONCILIATION_NEEDED'
+  | 'ORDER_CANCELLED'
 
 export interface MomentSnapshotItem {
   positionId: string
@@ -227,6 +228,40 @@ export async function attachMomentToOrder(
   })
 
   return { linkCreated, linkId, snapshot }
+}
+
+/**
+ * Освобождение связки «план праздника ↔ заказ» при отмене заказа ДО оплаты
+ * (paymentStatus UNPAID): позиция плана не должна оставаться занятой
+ * фантомным заказом. Денежные пути (возврат после оплаты) освобождают
+ * связку в recordRefundJournal — здесь их не трогаем.
+ * Событие дедуплицируется по (momentId, ORDER_CANCELLED, orderId).
+ */
+export async function releaseMomentLinkOnCancel(
+  tx: Tx,
+  input: { orderId: string; metadataJson: string | null; reason?: string | null }
+): Promise<{ released: boolean; momentId?: string; positionsReleased?: number }> {
+  const pm = parseOrderMomentMetadata(input.metadataJson)
+  if (!pm?.momentId) return { released: false }
+  const link = await tx.personalMomentOrderLink.updateMany({
+    where: { momentId: pm.momentId, orderId: input.orderId, status: 'ACTIVE' },
+    data: { status: 'RELEASED' },
+  })
+  if (link.count === 0) return { released: false, momentId: pm.momentId }
+  const positionsReleased = (
+    await tx.personalMomentPosition.updateMany({
+      where: { momentId: pm.momentId, id: { in: pm.positionIds } },
+      data: { isActive: true },
+    })
+  ).count
+  await writeMomentEvent(tx, {
+    momentId: pm.momentId,
+    type: 'ORDER_CANCELLED',
+    orderRef: input.orderId,
+    providerOperationId: input.orderId,
+    payload: { reason: input.reason ?? null },
+  })
+  return { released: true, momentId: pm.momentId, positionsReleased }
 }
 
 /**
