@@ -29,13 +29,29 @@ export async function PUT(request: NextRequest) {
         activityType: z.enum(['INDIVIDUAL', 'SELF_EMPLOYED', 'IP', 'STUDIO']).default('INDIVIDUAL'),
         minOrderKopecks: z.number().int().min(0).max(100000000).default(0),
         deliveryRadiusKm: z.number().int().min(1).max(200).default(10),
+        // волна 8: реквизиты юрлица (проверка через DaData party на клиенте)
+        inn: z.string().regex(/^\d{10}$|^\d{12}$/, 'ИНН должен быть 10 или 12 цифр').optional(),
+        legalForm: z.string().max(50).optional(),
+        innVerified: z.boolean().optional(),
       })
       .parse(await request.json())
 
+    // отметка проверки ИНН: ставится только при подтверждённой юрформе;
+    // ИНН без legalForm/innVerified сбрасывает отметку (требуется повторная проверка)
+    const { inn, legalForm, innVerified, ...base } = data
+    const innVerifiedAt =
+      inn && legalForm && innVerified ? new Date() : null
+    const payload = {
+      ...base,
+      inn: inn ?? null,
+      legalForm: legalForm ?? null,
+      innVerifiedAt,
+    }
+
     const profile = await db.confectionerProfile.upsert({
       where: { userId: user.id },
-      create: { userId: user.id, ...data },
-      update: data,
+      create: { userId: user.id, ...payload },
+      update: payload,
     })
     return NextResponse.json({ profile })
   } catch (error) {

@@ -1,13 +1,15 @@
 import type { Metadata } from "next";
-import { Playfair_Display, Manrope, Geist_Mono } from "next/font/google";
+import { Manrope, Geist_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import "./globals.css";
 import { Toaster } from "@/components/ui/toaster";
 import { ThemeProvider } from "@/components/theme-provider";
 
-const displaySerif = Playfair_Display({
+// волна 8: фирменный шрифт заголовков — Brokgauz & Efron (локальный файл,
+// без обращения к Google Fonts при сборке)
+const displaySerif = localFont({
+  src: "../fonts/BrokgauzEfron-Regular.ttf",
   variable: "--font-display-serif",
-  subsets: ["latin", "cyrillic"],
-  weight: ["500", "600", "700"],
   display: "swap",
 });
 
