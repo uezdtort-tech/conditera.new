@@ -147,6 +147,7 @@ async function main() {
     { slug: 'zephyr', name: 'Зефир и маршмеллоу', emoji: '☁️', sortOrder: 17 },
     { slug: 'meringue', name: 'Меренговые изделия', emoji: '🪶', sortOrder: 18 },
     { slug: 'cup-desserts', name: 'Десерты в стаканчиках', emoji: '🥛', sortOrder: 19 },
+    { slug: 'sets', name: 'Сладкие столы и наборы', emoji: '🎉', sortOrder: 20 },
     { slug: 'gift-boxes', name: 'Десертные боксы и подарочные наборы', emoji: '🎁', sortOrder: 20 },
     { slug: 'candy-bar', name: 'Сладкие столы / candy bar', emoji: '🏰', sortOrder: 21 },
     { slug: 'bakery', name: 'Выпечка и круассаны', emoji: '🥐', sortOrder: 22 },

@@ -53,6 +53,9 @@ export interface MasterBrief {
     avatarUrl?: string | null
     deliveryRadiusKm?: number
     minOrderKopecks?: number
+    // реквизиты прямого перевода (видит только покупатель с заказом этого кондитера)
+    bankDetails?: string | null
+    paymentInstruction?: string | null
   } | null
 }
 
@@ -162,6 +165,9 @@ export interface Order {
   comment?: string | null
   handoverCode?: string | null
   requestId?: string | null
+  // платёжная волна: способ и статус оплаты
+  paymentMethod?: 'PLATFORM' | 'DIRECT_BANK' | 'DIRECT_CASH'
+  paymentStatus?: 'UNPAID' | 'PAID' | 'REFUNDED'
   createdAt: string
   items: OrderItem[]
   events?: OrderEvent[]

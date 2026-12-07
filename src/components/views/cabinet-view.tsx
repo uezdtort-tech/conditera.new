@@ -809,6 +809,77 @@ export function CabinetView({ initialTab }: { initialTab?: string }) {
     }
   }
 
+  // ---------- Платёжные настройки кондитера (платёжная волна) ----------
+
+  const [paySettings, setPaySettings] = useState<{
+    settings?: {
+      bankDetails?: string | null
+      paymentInstruction?: string | null
+      acceptPlatform: boolean
+      acceptDirectBank: boolean
+      acceptDirectCash: boolean
+    }
+    platform?: { platformPaymentsEnabled: boolean; directBankEnabled: boolean; directCashEnabled: boolean; paymentsMode?: string }
+    methods?: { available: Record<string, boolean>; reasons: Record<string, string>; labels: Record<string, string> }
+  } | null>(null)
+  const [payForm, setPayForm] = useState({ bankDetails: '', paymentInstruction: '', acceptPlatform: true, acceptDirectBank: true, acceptDirectCash: false })
+  const [savingPay, setSavingPay] = useState(false)
+
+  const loadPaySettings = useCallback(async () => {
+    try {
+      const j = await api<{
+        settings?: {
+          bankDetails?: string | null
+          paymentInstruction?: string | null
+          acceptPlatform: boolean
+          acceptDirectBank: boolean
+          acceptDirectCash: boolean
+        }
+        platform?: { platformPaymentsEnabled: boolean; directBankEnabled: boolean; directCashEnabled: boolean; paymentsMode?: string }
+        methods?: { available: Record<string, boolean>; reasons: Record<string, string>; labels: Record<string, string> }
+      }>('/api/confectioner/payment-settings')
+      setPaySettings(j)
+      if (j.settings) {
+        setPayForm({
+          bankDetails: j.settings.bankDetails ?? '',
+          paymentInstruction: j.settings.paymentInstruction ?? '',
+          acceptPlatform: j.settings.acceptPlatform,
+          acceptDirectBank: j.settings.acceptDirectBank,
+          acceptDirectCash: j.settings.acceptDirectCash,
+        })
+      }
+    } catch {
+      // тихо
+    }
+  }, [])
+
+  useEffect(() => {
+    if (isConfectioner && tab === 'profile') void loadPaySettings()
+  }, [isConfectioner, tab, loadPaySettings])
+
+  const savePaySettings = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setSavingPay(true)
+    try {
+      await api('/api/confectioner/payment-settings', {
+        method: 'PUT',
+        body: {
+          bankDetails: payForm.bankDetails.trim() || undefined,
+          paymentInstruction: payForm.paymentInstruction.trim() || undefined,
+          acceptPlatform: payForm.acceptPlatform,
+          acceptDirectBank: payForm.acceptDirectBank,
+          acceptDirectCash: payForm.acceptDirectCash,
+        },
+      })
+      toast.success('Платёжные настройки сохранены')
+      await loadPaySettings()
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : 'Не удалось сохранить настройки')
+    } finally {
+      setSavingPay(false)
+    }
+  }
+
   // ---------- Гuards ----------
 
   if (!userLoaded) {
@@ -1169,6 +1240,28 @@ export function CabinetView({ initialTab }: { initialTab?: string }) {
                     )}
 
                     <div className="flex flex-wrap gap-2">
+                      {o.status === 'AWAITING_PAYMENT' &&
+                        (o.paymentMethod === 'DIRECT_BANK' || o.paymentMethod === 'DIRECT_CASH') &&
+                        (o.paymentStatus ?? 'UNPAID') === 'UNPAID' && (
+                          <Button
+                            disabled={busyOrder === o.id}
+                            className="h-11 bg-primary hover:bg-primary-hover"
+                            onClick={() =>
+                              void orderAction(
+                                o.id,
+                                'confirm_direct_payment',
+                                undefined,
+                                'Оплата подтверждена, покупатель уведомлён'
+                              )
+                            }
+                          >
+                            {busyOrder === o.id
+                              ? 'Подтверждаем…'
+                              : o.paymentMethod === 'DIRECT_BANK'
+                                ? 'Подтвердить перевод'
+                                : 'Подтвердить оплату наличными'}
+                          </Button>
+                        )}
                       {o.status === 'PAID' && (
                         <Button
                           disabled={busyOrder === o.id}
@@ -1833,6 +1926,79 @@ export function CabinetView({ initialTab }: { initialTab?: string }) {
                 </Button>
               </form>
             )}
+
+            {/* ---------- Платёжные настройки (платёжная волна) ---------- */}
+            <form onSubmit={savePaySettings} className="mt-6 space-y-4 border-t border-border pt-6">
+              <div>
+                <h3 className="text-sm font-semibold text-foreground">Платёжные настройки</h3>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Реквизиты видит только покупатель с заказом этого кондитера. Способы,
+                  отключённые администратором платформы, включить нельзя.
+                </p>
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="pay-bank">Реквизиты для банковского перевода</Label>
+                <Textarea
+                  id="pay-bank"
+                  value={payForm.bankDetails}
+                  onChange={(e) => setPayForm({ ...payForm, bankDetails: e.target.value })}
+                  placeholder="Получатель, банк, счёт/карта"
+                  rows={3}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="pay-instruction">Инструкция покупателю / назначение платежа</Label>
+                <Input
+                  id="pay-instruction"
+                  value={payForm.paymentInstruction}
+                  onChange={(e) => setPayForm({ ...payForm, paymentInstruction: e.target.value })}
+                  placeholder="Оплата заказа, номер заказа"
+                />
+              </div>
+              <div className="grid gap-2 sm:grid-cols-3">
+                {(
+                  [
+                    ['acceptPlatform', 'Картой онлайн через Conditera', 'platformPaymentsEnabled'],
+                    ['acceptDirectBank', 'Банковский перевод', 'directBankEnabled'],
+                    ['acceptDirectCash', 'Наличные при передаче', 'directCashEnabled'],
+                  ] as const
+                ).map(([key, label, platformKey]) => {
+                  const platformEnabled = paySettings?.platform?.[platformKey] ?? true
+                  const reason = paySettings?.methods?.reasons?.[key.toUpperCase() as 'PLATFORM' | 'DIRECT_BANK' | 'DIRECT_CASH']
+                  return (
+                    <label
+                      key={key}
+                      className={`flex items-start gap-2 rounded-lg border p-3 text-sm ${
+                        payForm[key] && platformEnabled ? 'border-primary bg-primary-soft/30' : 'border-border'
+                      } ${platformEnabled ? '' : 'opacity-60'}`}
+                    >
+                      <input
+                        type="checkbox"
+                        className="mt-0.5 accent-primary"
+                        checked={payForm[key]}
+                        disabled={!platformEnabled}
+                        onChange={(e) => setPayForm({ ...payForm, [key]: e.target.checked })}
+                      />
+                      <span className="text-foreground">
+                        {label}
+                        {!platformEnabled && (
+                          <span className="block text-xs text-muted-foreground">
+                            {reason ?? 'Способ отключён администратором платформы'}
+                          </span>
+                        )}
+                      </span>
+                    </label>
+                  )
+                })}
+              </div>
+              <Button
+                type="submit"
+                disabled={savingPay}
+                className="h-11 w-full bg-primary hover:bg-primary-hover sm:w-auto"
+              >
+                {savingPay ? 'Сохраняем…' : 'Сохранить платёжные настройки'}
+              </Button>
+            </form>
           </CardContent>
         </Card>
       )}

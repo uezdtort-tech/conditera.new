@@ -7,6 +7,7 @@ import { calcCommission } from '@/lib/finance/commission'
 import { categoryKeyFromSlug, type Tariff } from '@/lib/finance/config'
 import { notify } from '@/lib/notify'
 import { statusLabel } from '@/lib/order-machine'
+import { resolveAvailableMethods, validateMethodForOrder } from '@/lib/payments/methods'
 
 // Создание заказа из корзины или из принятого предложения.
 // Сервер самостоятельно проверяет наличие, цену и сроки — данные клиента о цене не принимаются.
@@ -24,6 +25,7 @@ export async function POST(request: NextRequest) {
         comment: z.string().optional(),
         requestId: z.string().optional(), // заказ из принятого предложения
         offerId: z.string().optional(),
+        paymentMethod: z.enum(['PLATFORM', 'DIRECT_BANK', 'DIRECT_CASH']).optional(),
         idempotencyKey: z.string().optional(),
       })
       .parse(await request.json())
@@ -111,6 +113,35 @@ export async function POST(request: NextRequest) {
     const commission = calc.commissionKopecks
     const masterPayout = calc.masterPayoutKopecks
 
+    // ---- Способ оплаты: пересечение настроек админа и кондитера ----
+    const paymentSettings = await db.platformSettings.upsert({
+      where: { id: 'default' },
+      create: { id: 'default' },
+      update: {},
+    })
+    const masterProfile = await db.confectionerProfile.findUnique({
+      where: { userId: confectionerId },
+    })
+    if (!masterProfile) throw new ApiError(404, 'Профиль кондитера не найден')
+
+    const resolution = resolveAvailableMethods(
+      {
+        platformPaymentsEnabled: paymentSettings.platformPaymentsEnabled,
+        directBankEnabled: paymentSettings.directBankEnabled,
+        directCashEnabled: paymentSettings.directCashEnabled,
+      },
+      {
+        acceptPlatform: masterProfile.acceptPlatform,
+        acceptDirectBank: masterProfile.acceptDirectBank,
+        acceptDirectCash: masterProfile.acceptDirectCash,
+        hasBankDetails: Boolean(masterProfile.bankDetails && masterProfile.bankDetails.trim().length >= 5),
+      }
+    )
+    const chosen = data.paymentMethod ?? resolution.defaultMethod
+    if (!chosen) throw new ApiError(409, 'Кондитер не принимает ни одного способа оплаты')
+    const check = validateMethodForOrder(chosen, resolution)
+    if (!check.ok) throw new ApiError(409, check.reason ?? 'Способ оплаты недоступен')
+
     // идемпотентность: повторная отправка того же checkout не создаёт второй заказ
     if (data.idempotencyKey) {
       const existing = await db.order.findFirst({ where: { paymentId: data.idempotencyKey, buyerId: user.id } })
@@ -141,6 +172,8 @@ export async function POST(request: NextRequest) {
           comment: data.comment,
           requestId,
           paymentId: data.idempotencyKey,
+          paymentMethod: chosen,
+          paymentStatus: 'UNPAID',
           items: { create: items },
           events: {
             create: [{ status: 'AWAITING_PAYMENT', actorRole: 'SYSTEM', message: 'Заказ создан, ожидает оплаты' }],
@@ -159,7 +192,14 @@ export async function POST(request: NextRequest) {
       return created
     })
 
-    await notify(confectionerId, 'Новый заказ', `Заказ ${order.number} ждёт подтверждения оплаты.`, '/')
+    // уведомление кондитеру — различить маршруты оплаты
+    const paymentNote =
+      chosen === 'PLATFORM'
+        ? `Заказ ${order.number} ждёт оплаты через платформу.`
+        : chosen === 'DIRECT_BANK'
+          ? `Заказ ${order.number}: покупатель оплатит банковским переводом по вашим реквизитам. Подтвердите получение после поступления денег.`
+          : `Заказ ${order.number}: покупатель заплатит наличными при передаче. Подтвердите получение при выдаче.`
+    await notify(confectionerId, 'Новый заказ', paymentNote, '/')
     await notify(user.id, 'Заказ создан', `Заказ ${order.number} (${statusLabel(order.status)}) создан. Завершите оплату.`, '/')
 
     return NextResponse.json({ order })

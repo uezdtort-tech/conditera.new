@@ -41,8 +41,87 @@ model User {
   fillings       Filling[]
   telegramCodes  TelegramLinkCode[]
   socialPosts    SocialPost[] @relation("SocialPostAuthor")
+  settingsAudits   SettingAuditLog[] @relation("SettingAuditActor")
+  directConfirmed  DirectPaymentLog[] @relation("DirectPaymentConfirmed")
+  platformSettingsUpdates PlatformSettings[] @relation("PlatformSettingsUpdater")
 
   @@index([role])
+}
+
+// ============ ПЛАТЁЖНАЯ ВОЛНА (маршруты оплаты) ============
+// Маршрут А: оплата через платформу (YooKassa) с эскроу и комиссией.
+// Маршрут Б: прямые платежи (банк/наличные) — деньги НЕ проходят через
+// платформу, не попадают в эскроу и не влияют на баланс платформы.
+
+// Глобальные настройки платёжных методов. ЕДИНСТВЕННАЯ строка id="default"
+// (создаётся миграцией). Админ управляет через PATCH /api/admin/settings;
+// каждое изменение пишется в SettingAuditLog.
+model PlatformSettings {
+  id                      String   @id @default("default")
+  // Маршрут А: оплата через Conditera (YooKassa). false = ни один кондитер
+  // не может предложить оплату через платформу, чекаут скрывает способ.
+  platformPaymentsEnabled Boolean  @default(true)
+  // Маршрут Б: прямые платежи. Деньги НЕ проходят через платформу,
+  // не попадают в эскроу и не влияют на баланс платформы.
+  directBankEnabled       Boolean  @default(true)
+  directCashEnabled       Boolean  @default(false)
+  updatedById             String?  // User.id последнего изменившего (аудит)
+  updatedBy               User?    @relation("PlatformSettingsUpdater", fields: [updatedById], references: [id])
+  updatedAt               DateTime @updatedAt
+}
+
+// Журнал изменений настроек: кто, когда, что и с какого значения.
+model SettingAuditLog {
+  id        String   @id @default(cuid())
+  scope     String   // 'PAYMENT_METHODS'
+  key       String   // platformPaymentsEnabled | directBankEnabled | directCashEnabled
+  oldValue  String?  // JSON
+  newValue  String?  // JSON
+  actorId   String?
+  actor     User?    @relation("SettingAuditActor", fields: [actorId], references: [id])
+  createdAt DateTime @default(now())
+
+  @@index([scope, createdAt])
+}
+
+// Платёж маршрута А (YooKassa). Один заказ может иметь несколько попыток
+// оплаты: отменённая/неудачная попытка не закрывает заказ — создаётся новая.
+model Payment {
+  id                String    @id @default(cuid())
+  orderId           String
+  order             Order     @relation(fields: [orderId], references: [id])
+  provider          String    @default("YOOKASSA")
+  providerPaymentId String?   @unique // id платежа в YooKassa (после создания)
+  idempotencyKey    String    @unique // наш ключ идемпотентности попытки
+  amountKopecks     Int
+  status            String    @default("PENDING") // PENDING | SUCCEEDED | CANCELED | FAILED | REFUNDED
+  confirmationUrl   String?   // страница оплаты провайдера (redirect)
+  metadataJson      String?   // { orderId, number }
+  rawJson           String?   // последний ответ провайдера (аудит)
+  processedAt       DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([orderId])
+  @@index([status])
+}
+
+// Журнал подтверждений прямых платежей (маршрут Б).
+// ВАЖНО: подтверждение кондитером — НЕ банковская сверка. Запись фиксирует
+// заявление кондитера о получении денег и НИКОГДА не попадает в эскроу,
+// выплаты платформы и проводки ledger платформы.
+model DirectPaymentLog {
+  id            String   @id @default(cuid())
+  orderId       String
+  order         Order    @relation(fields: [orderId], references: [id])
+  method        String   // DIRECT_BANK | DIRECT_CASH
+  amountKopecks Int
+  note          String?  // комментарий кондитера (например, дата и сумма перевода)
+  confirmedById String
+  confirmer     User     @relation("DirectPaymentConfirmed", fields: [confirmedById], references: [id])
+  confirmedAt   DateTime @default(now())
+
+  @@index([orderId])
 }
 
 // ============ TELEGRAM-БОТ ============
@@ -131,6 +210,12 @@ model ConfectionerProfile {
   // финансовые поля кабинета
   balanceKopecks Int     @default(0) // доступно к выплате
   escrowKopecks  Int     @default(0) // обеспеченные средства
+  // платёжные настройки кондитера (маршрут Б и разрешение маршрута А)
+  bankDetails        String? // реквизиты для прямого перевода: банк, счёт/карта, получатель
+  paymentInstruction String? // инструкция покупателю / назначение платежа (обычно номер заказа)
+  acceptPlatform     Boolean @default(true)  // принимает оплату через платформу (маршрут А)
+  acceptDirectBank   Boolean @default(true)  // принимает прямой банковский перевод
+  acceptDirectCash   Boolean @default(false) // принимает наличные при передаче
 }
 
 // ============ КАТАЛОГ ============
@@ -221,6 +306,12 @@ model Order {
   handoverCode   String?
   paymentId      String?  // идемпотентный идентификатор платежа
   requestId      String?  // связь с индивидуальной заявкой
+  // выбранный покупателем способ оплаты (Wave «платежи»)
+  paymentMethod  String  @default("PLATFORM") // PLATFORM | DIRECT_BANK | DIRECT_CASH
+  // статус оплаты — ОТДЕЛЕН от статуса заказа: прямой перевод подтверждает
+  // кондитер, платформенный — webhook YooKassa; эскроу касается только PLATFORM
+  paymentStatus  String  @default("UNPAID")   // UNPAID | PAID | REFUNDED
+  paidAt         DateTime? // момент фиксации оплаты (любой маршрут)
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
@@ -231,6 +322,8 @@ model Order {
   messages  Message[]
   media     OrderMedia[]
   dispute   Dispute?
+  payments           Payment[]
+  directPaymentLogs  DirectPaymentLog[]
 
   @@index([buyerId])
   @@index([confectionerId])

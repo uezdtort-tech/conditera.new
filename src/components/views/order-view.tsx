@@ -25,6 +25,18 @@ import { Camera, FileWarning } from 'lucide-react'
 
 const DISPUTABLE = ['IN_PRODUCTION', 'QUALITY_CHECK', 'READY', 'HANDOVER_PENDING', 'HANDED_OVER']
 
+// платёжная волна: подписи способа и статуса оплаты
+const PAYMENT_STATUS_LABELS: Record<string, string> = {
+  UNPAID: 'Не оплачен',
+  PAID: 'Оплачен',
+  REFUNDED: 'Возвращено',
+}
+const PAYMENT_METHOD_LABELS: Record<string, string> = {
+  PLATFORM: 'через платформу',
+  DIRECT_BANK: 'прямой перевод',
+  DIRECT_CASH: 'наличные при передаче',
+}
+
 interface OrderMedia {
   id: string
   kind: string
@@ -79,6 +91,49 @@ export function OrderView({ orderId }: { orderId: string }) {
   const [reviewOpen, setReviewOpen] = useState(false)
   const [reviewScores, setReviewScores] = useState({ taste: 5, look: 5, accuracy: 5, communication: 5, timing: 5, deliveryScore: 5 })
   const [reviewComment, setReviewComment] = useState('')
+  const [paying, setPaying] = useState(false)
+
+  // платформенный маршрут А: создание платежа в YooKassa (sandbox в dev)
+  const payViaPlatform = async () => {
+    setPaying(true)
+    try {
+      const json = await api<{ sandbox?: boolean; confirmationUrl?: string; payment?: { confirmationUrl?: string } }>(
+        '/api/payments',
+        {
+          method: 'POST',
+          body: { orderId, idempotencyKey: crypto.randomUUID() },
+        }
+      )
+      const url = json.confirmationUrl ?? json.payment?.confirmationUrl
+      if (json.sandbox && url) {
+        toast.info('SANDBOX: имитация оплаты (dev)')
+        window.location.href = url
+        return
+      }
+      if (url) window.location.href = url
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : 'Не удалось создать платёж')
+    } finally {
+      setPaying(false)
+    }
+  }
+
+  // маршрут Б: кондитер подтверждает получение денег напрямую
+  const confirmDirectPayment = async () => {
+    setBusy(true)
+    try {
+      const data = await api<{ order: Order }>(`/api/orders/${orderId}`, {
+        method: 'PATCH',
+        body: { action: 'confirm_direct_payment' },
+      })
+      setOrder(data.order)
+      toast.success('Оплата подтверждена, покупатель уведомлён')
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : 'Не удалось подтвердить оплату')
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const load = useCallback(async () => {
     try {
@@ -227,6 +282,12 @@ export function OrderView({ orderId }: { orderId: string }) {
         <Badge className="border-transparent bg-warning/10 text-foreground">
           {statusLabels[status] ?? status}
         </Badge>
+        {order.paymentStatus && (
+          <Badge variant="outline" className="border-border text-foreground">
+            {PAYMENT_STATUS_LABELS[order.paymentStatus] ?? order.paymentStatus}
+            {order.paymentMethod && ` · ${PAYMENT_METHOD_LABELS[order.paymentMethod] ?? order.paymentMethod}`}
+          </Badge>
+        )}
       </div>
       {order.confectioner?.profile?.displayName && (
         <p className="text-sm text-muted-foreground">Кондитер: {order.confectioner.profile.displayName}</p>
@@ -235,15 +296,20 @@ export function OrderView({ orderId }: { orderId: string }) {
       {/* Действия покупателя */}
       {isBuyer && (
         <div className="flex flex-wrap gap-2">
-          {status === 'AWAITING_PAYMENT' && (
+          {status === 'AWAITING_PAYMENT' && order.paymentMethod === 'PLATFORM' && order.paymentStatus === 'UNPAID' && (
             <>
-              <Button disabled={busy} onClick={() => doAction('pay')} className="bg-primary hover:bg-primary-hover">
-                Оплатить (демо-оплата)
+              <Button disabled={busy || paying} onClick={payViaPlatform} className="bg-primary hover:bg-primary-hover">
+                {paying ? 'Создаём платёж…' : 'Оплатить через Conditera'}
               </Button>
               <Button disabled={busy} variant="outline" onClick={() => setCancelOpen(true)} className="border-border text-foreground hover:bg-muted">
                 Отменить
               </Button>
             </>
+          )}
+          {status === 'AWAITING_PAYMENT' && order.paymentMethod !== 'PLATFORM' && (
+            <Button disabled={busy} variant="outline" onClick={() => setCancelOpen(true)} className="border-border text-foreground hover:bg-muted">
+              Отменить
+            </Button>
           )}
           {(status === 'PAID' || status === 'ACCEPTED') && (
             <Button disabled={busy} variant="outline" onClick={() => setCancelOpen(true)} className="border-border text-foreground hover:bg-muted">
@@ -269,6 +335,50 @@ export function OrderView({ orderId }: { orderId: string }) {
             <Badge className="border-transparent bg-success/10 text-success">Отзыв оставлен</Badge>
           )}
         </div>
+      )}
+
+      {/* Маршрут Б: реквизиты прямого перевода / наличные */}
+      {isBuyer && status === 'AWAITING_PAYMENT' && order.paymentMethod === 'DIRECT_BANK' && order.paymentStatus === 'UNPAID' && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base text-foreground">Оплата банковским переводом кондитеру</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3 text-sm">
+            <div>
+              <p className="text-xs text-muted-foreground">Реквизиты получателя</p>
+              <p className="whitespace-pre-line font-medium text-foreground">{order.confectioner?.profile?.bankDetails ?? 'Реквизиты не указаны — свяжитесь с кондитером в чате заказа'}</p>
+            </div>
+            <div>
+              <p className="text-xs text-muted-foreground">Назначение платежа</p>
+              <p className="font-medium text-foreground">Оплата заказа {order.number}</p>
+            </div>
+            {order.confectioner?.profile?.paymentInstruction && (
+              <div>
+                <p className="text-xs text-muted-foreground">Инструкция кондитера</p>
+                <p className="whitespace-pre-line text-foreground">{order.confectioner.profile.paymentInstruction}</p>
+              </div>
+            )}
+            <div>
+              <p className="text-xs text-muted-foreground">Сумма к переводу</p>
+              <p className="font-mono text-lg font-bold text-primary">{formatMoney(order.totalKopecks)}</p>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Деньги переводятся напрямую кондитеру, минуя платформу. После поступления кондитер подтвердит получение — заказ пойдёт в работу.
+            </p>
+          </CardContent>
+        </Card>
+      )}
+      {isBuyer && status === 'AWAITING_PAYMENT' && order.paymentMethod === 'DIRECT_CASH' && order.paymentStatus === 'UNPAID' && (
+        <p className="rounded-lg bg-muted p-3 text-sm text-muted-foreground">
+          Оплата наличными при передаче. Кондитер подтвердит получение при выдаче заказа.
+        </p>
+      )}
+
+      {/* Действия кондитера для прямых заказов */}
+      {!isBuyer && status === 'AWAITING_PAYMENT' && (order.paymentMethod === 'DIRECT_BANK' || order.paymentMethod === 'DIRECT_CASH') && order.paymentStatus === 'UNPAID' && (
+        <Button disabled={busy} onClick={confirmDirectPayment} className="bg-primary hover:bg-primary-hover">
+          {busy ? 'Подтверждаем…' : order.paymentMethod === 'DIRECT_BANK' ? 'Подтвердить перевод' : 'Подтвердить оплату наличными'}
+        </Button>
       )}
 
       {/* Состав и суммы */}

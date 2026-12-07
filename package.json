@@ -96,5 +96,8 @@
     "typescript": "^5",
     "vitest": "^5.1.2",
     "xlsx": "^0.18.5"
+  },
+  "prisma": {
+    "seed": "bun prisma/seed.ts"
   }
 }

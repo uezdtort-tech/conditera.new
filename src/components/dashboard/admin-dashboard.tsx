@@ -20,7 +20,7 @@ import { useApp } from '@/lib/store'
 import { ASSIGNABLE_ROLES, ROLE_REGISTRY, roleLabel } from '@/lib/roles'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import {
   Select,
@@ -37,6 +37,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { Switch } from '@/components/ui/switch'
 import {
   DashboardShell,
   EmptyState,
@@ -54,6 +55,7 @@ const TABS = [
   { id: 'publications', label: 'Публикации' },
   { id: 'disputes', label: 'Споры' },
   { id: 'finance', label: 'Финансы' },
+  { id: 'settings', label: 'Платежи' },
 ]
 
 interface AdminUser {
@@ -149,6 +151,7 @@ export function AdminDashboard() {
   const overview = useTabData<AdminOverview>('overview', tab, '/api/admin/overview')
   const disputes = useTabData<{ disputes: AdminDispute[] }>('disputes', tab, '/api/admin/disputes')
   const ledger = useTabData<LedgerSummary>('finance', tab, '/api/admin/ledger')
+  const paymentSettings = useTabData<PlatformPaymentSettings>('settings', tab, '/api/admin/settings')
 
   if (!user) return null
 
@@ -187,6 +190,15 @@ export function AdminDashboard() {
           loading={ledger.loading}
           error={ledger.error}
           onRetry={ledger.retry}
+        />
+      )}
+      {tab === 'settings' && (
+        <SettingsTab
+          data={paymentSettings.data}
+          loading={paymentSettings.loading}
+          error={paymentSettings.error}
+          onRetry={paymentSettings.retry}
+          reload={paymentSettings.retry}
         />
       )}
     </DashboardShell>
@@ -754,6 +766,145 @@ function PublicationsTab({ onDone }: { onDone: () => void }) {
           </CardContent>
         </Card>
       )}
+    </div>
+  )
+}
+
+// ---------- Платёжные способы платформы (платёжная волна) ----------
+
+interface PlatformPaymentSettings {
+  settings: {
+    platformPaymentsEnabled: boolean
+    directBankEnabled: boolean
+    directCashEnabled: boolean
+    updatedAt: string
+  }
+  paymentsMode: 'live' | 'sandbox' | 'disabled'
+  audit: {
+    id: string
+    key: string
+    oldValue: string | null
+    newValue: string | null
+    createdAt: string
+    actor?: { name: string; email: string } | null
+  }[]
+}
+
+const SETTING_LABELS: Record<string, string> = {
+  platformPaymentsEnabled: 'Оплата через платформу (YooKassa)',
+  directBankEnabled: 'Прямые банковские переводы кондитеру',
+  directCashEnabled: 'Наличные при передаче',
+}
+
+const MODE_LABELS: Record<string, string> = {
+  live: 'Боевой контур YooKassa подключён',
+  sandbox: 'SANDBOX (dev): имитация подтверждения',
+  disabled: 'Оплата через платформу не настроена (нет ключей)',
+}
+
+function SettingsTab({
+  data,
+  loading,
+  error,
+  onRetry,
+  reload,
+}: {
+  data: PlatformPaymentSettings | null
+  loading: boolean
+  error: string | null
+  onRetry: () => void
+  reload: () => void
+}) {
+  const [pending, setPending] = useState<string | null>(null)
+  if (loading) return <LoadingState />
+  if (error) return <ErrorState message={error} onRetry={onRetry} />
+  if (!data) return null
+
+  const toggle = async (key: string, value: boolean) => {
+    setPending(key)
+    try {
+      const res = await fetch('/api/admin/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ [key]: value }),
+      })
+      const json = (await res.json()) as { error?: string }
+      if (!res.ok) throw new Error(json.error || 'Не удалось сохранить настройку')
+      toast.success(`${SETTING_LABELS[key]}: ${value ? 'включено' : 'отключено'}`)
+      reload()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Ошибка')
+    } finally {
+      setPending(null)
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Способы оплаты</CardTitle>
+          <CardDescription>{MODE_LABELS[data.paymentsMode]}</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {(['platformPaymentsEnabled', 'directBankEnabled', 'directCashEnabled'] as const).map((key) => (
+            <div key={key} className="flex items-center justify-between rounded-lg border p-3">
+              <div>
+                <p className="text-sm font-medium text-foreground">{SETTING_LABELS[key]}</p>
+                <p className="text-xs text-muted-foreground">
+                  Отключение влияет только на новые заказы; созданные заказы сохраняют способ.
+                </p>
+              </div>
+              <Switch
+                checked={data.settings[key]}
+                disabled={pending === key}
+                onCheckedChange={(v) => void toggle(key, v)}
+                aria-label={SETTING_LABELS[key]}
+              />
+            </div>
+          ))}
+          <p className="text-xs text-muted-foreground">
+            Кондитеры управляют своими настройками только в рамках разрешённых
+            здесь способов. Отключённый админом способ кондитер включить не может.
+          </p>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">История изменений</CardTitle>
+        </CardHeader>
+        <CardContent className="p-0">
+          {data.audit.length === 0 ? (
+            <EmptyState title="Изменений пока нет" description="Включите или отключите способ оплаты — событие появится здесь." />
+          ) : (
+            <div className="max-h-72 overflow-y-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Когда</TableHead>
+                    <TableHead>Настройка</TableHead>
+                    <TableHead>Было</TableHead>
+                    <TableHead>Стало</TableHead>
+                    <TableHead>Кто</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {data.audit.map((a) => (
+                    <TableRow key={a.id}>
+                      <TableCell className="text-muted-foreground">{formatDateTime(a.createdAt)}</TableCell>
+                      <TableCell>{SETTING_LABELS[a.key] ?? a.key}</TableCell>
+                      <TableCell>{a.oldValue === 'true' ? 'вкл' : a.oldValue === 'false' ? 'выкл' : '—'}</TableCell>
+                      <TableCell className="font-semibold">{a.newValue === 'true' ? 'вкл' : a.newValue === 'false' ? 'выкл' : '—'}</TableCell>
+                      <TableCell className="text-muted-foreground">{a.actor?.name ?? '—'}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
     </div>
   )
 }

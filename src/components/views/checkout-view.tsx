@@ -39,6 +39,13 @@ export function CheckoutView() {
   const [items, setItems] = useState<CartItem[] | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const [orderError, setOrderError] = useState<string | null>(null)
+  const [methods, setMethods] = useState<{
+    available: Record<string, boolean>
+    defaultMethod: string | null
+    reasons: Record<string, string>
+    labels: Record<string, string>
+  } | null>(null)
+  const [paymentMethod, setPaymentMethod] = useState<string | null>(null)
   const [form, setForm] = useState({
     deliveryType: 'DELIVERY' as 'DELIVERY' | 'PICKUP',
     address: '',
@@ -82,6 +89,21 @@ export function CheckoutView() {
 
   const confectionerIds = new Set((items ?? []).map((it) => it.product.confectionerId))
   const multiConfectioner = confectionerIds.size > 1
+  const confectionerId = confectionerIds.size === 1 ? [...confectionerIds][0] : null
+
+  // доступные способы оплаты (пересечение настроек админа и кондитера)
+  useEffect(() => {
+    setMethods(null)
+    setPaymentMethod(null)
+    if (!confectionerId || multiConfectioner) return
+    fetch(`/api/checkout/payment-methods?confectionerId=${encodeURIComponent(confectionerId)}`)
+      .then((r) => r.json())
+      .then((j) => {
+        setMethods(j)
+        if (j?.defaultMethod) setPaymentMethod(j.defaultMethod)
+      })
+      .catch(() => setMethods(null))
+  }, [confectionerId, multiConfectioner])
 
   const submit = async () => {
     if (form.deliveryType === 'DELIVERY' && !form.address.trim()) {
@@ -101,6 +123,7 @@ export function CheckoutView() {
           contactName: form.contactName.trim() || undefined,
           contactPhone: form.contactPhone.trim() || undefined,
           comment: form.comment.trim() || undefined,
+          paymentMethod: paymentMethod ?? undefined,
           idempotencyKey: idempotencyKey.current,
         },
       })
@@ -321,16 +344,69 @@ export function CheckoutView() {
         </CardContent>
       </Card>
 
+      {/* выбор способа оплаты */}
+      {!multiConfectioner && (
+        <Card className="mt-4">
+          <CardHeader>
+            <CardTitle className="text-foreground">Способ оплаты</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {methods === null ? (
+              <div className="space-y-2">
+                <Skeleton className="h-12 w-full" />
+                <Skeleton className="h-12 w-full" />
+                <p className="text-xs text-muted-foreground">Загружаем доступные способы оплаты…</p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {(['PLATFORM', 'DIRECT_BANK', 'DIRECT_CASH'] as const).map((m) => {
+                  const enabled = methods.available?.[m]
+                  return (
+                    <label
+                      key={m}
+                      className={`flex items-start gap-3 rounded-lg border p-3 text-sm ${
+                        paymentMethod === m && enabled ? 'border-primary bg-primary-soft/40' : 'border-border'
+                      } ${enabled ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'}`}
+                    >
+                      <input
+                        type="radio"
+                        name="paymentMethod"
+                        className="mt-0.5"
+                        disabled={!enabled}
+                        checked={paymentMethod === m}
+                        onChange={() => setPaymentMethod(m)}
+                      />
+                      <span>
+                        <span className="font-medium text-foreground">{methods.labels?.[m] ?? m}</span>
+                        {!enabled && methods.reasons?.[m] && (
+                          <span className="block text-xs text-muted-foreground">{methods.reasons[m]}</span>
+                        )}
+                      </span>
+                    </label>
+                  )
+                })}
+                {paymentMethod === 'DIRECT_BANK' && (
+                  <p className="text-xs text-muted-foreground">
+                    Реквизиты кондитера и назначение платежа появятся на странице заказа после оформления.
+                  </p>
+                )}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       <Button
         onClick={submit}
-        disabled={submitting}
+        disabled={submitting || (!multiConfectioner && (methods === null || !paymentMethod))}
         className="mt-5 h-11 w-full bg-primary hover:bg-primary-hover"
       >
         {submitting ? 'Оформляем…' : `Подтвердить заказ · ${formatMoney(fees.total)}`}
       </Button>
 
       <p className="mt-4 rounded-lg bg-muted p-3 text-xs text-muted-foreground">
-        Оплата резервируется на защищённом счёте сделки и передаётся кондитеру после подтверждения получения.
+        Оплата через платформу резервируется на защищённом счёте сделки и передаётся кондитеру после подтверждения получения.
+        Прямые платежи идут напрямую кондитеру, минуя платформу.
       </p>
     </div>
   )

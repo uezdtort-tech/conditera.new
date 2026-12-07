@@ -5,13 +5,14 @@ import { requireUser, handleApiError, ApiError } from '@/lib/auth'
 import { canTransition, PRODUCTION_STAGES, type ActorRole, type OrderStatus } from '@/lib/order-machine'
 import { notify } from '@/lib/notify'
 import { recordLedger, paymentLines, completionLines, refundLines } from '@/lib/ledger'
+import { directConfirmAppliesToOrder } from '@/lib/payments/order-payment'
 
 async function getOrder(id: string, userId: string) {
   const order = await db.order.findUnique({
     where: { id },
     include: {
       buyer: { select: { id: true, name: true, phone: true } },
-      confectioner: { select: { id: true, name: true, profile: { select: { displayName: true, city: true } } } },
+      confectioner: { select: { id: true, name: true, profile: { select: { displayName: true, city: true, bankDetails: true, paymentInstruction: true } } } },
       items: true,
       events: { orderBy: { createdAt: 'asc' } },
       stages: { orderBy: { seq: 'asc' } },
@@ -48,6 +49,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
         action: z.enum([
           'pay', 'accept', 'start_production', 'quality_check', 'ready',
           'schedule_handover', 'handover', 'confirm_completion', 'cancel',
+          'confirm_direct_payment', // маршрут Б: кондитер подтвердил получение денег напрямую
         ]),
         code: z.string().optional(), // код подтверждения передачи
         reason: z.string().optional(),
@@ -63,10 +65,13 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       if (!transition) {
         throw new ApiError(409, `Действие «${body.action}» недоступно для роли ${role} при статусе «${current}»`)
       }
+      // КЛЮЧЕВОЙ ИНВАРИАНТ маршрута Б: деньги прямых платежей не проходили через
+      // платформу — никаких проводок ledger и движений эскроу/баланса.
+      const isPlatformOrder = order.paymentMethod === 'PLATFORM'
       const finalMessage = message ?? transition.message
       const updated = await db.$transaction(async (tx) => {
         // финансовые проводки двойной записи синхронно с переходом статуса
-        if (next === 'PAID') {
+        if (next === 'PAID' && isPlatformOrder) {
           await tx.confectionerProfile.update({
             where: { userId: order.confectionerId },
             data: { escrowKopecks: { increment: order.masterPayoutKopecks } },
@@ -80,7 +85,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
             lines: paymentLines(order),
           })
         }
-        if (next === 'CANCELLED' && ['PAID', 'ACCEPTED', 'IN_PRODUCTION', 'QUALITY_CHECK'].includes(current)) {
+        if (next === 'CANCELLED' && isPlatformOrder && ['PAID', 'ACCEPTED', 'IN_PRODUCTION', 'QUALITY_CHECK'].includes(current)) {
           await tx.confectionerProfile.update({
             where: { userId: order.confectionerId },
             data: { escrowKopecks: { decrement: order.masterPayoutKopecks } },
@@ -95,21 +100,26 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
           })
         }
         if (next === 'COMPLETED') {
+          if (isPlatformOrder) {
+            await tx.confectionerProfile.update({
+              where: { userId: order.confectionerId },
+              data: {
+                escrowKopecks: { decrement: order.masterPayoutKopecks },
+                balanceKopecks: { increment: order.masterPayoutKopecks },
+              },
+            })
+            await recordLedger(tx, {
+              businessType: 'ORDER_COMPLETION',
+              businessId: order.id,
+              idempotencyKey: `order-complete:${order.id}`,
+              actorId: user.id,
+              metadata: { orderNumber: order.number },
+              lines: completionLines(order),
+            })
+          }
           await tx.confectionerProfile.update({
             where: { userId: order.confectionerId },
-            data: {
-              escrowKopecks: { decrement: order.masterPayoutKopecks },
-              balanceKopecks: { increment: order.masterPayoutKopecks },
-              ordersDone: { increment: 1 },
-            },
-          })
-          await recordLedger(tx, {
-            businessType: 'ORDER_COMPLETION',
-            businessId: order.id,
-            idempotencyKey: `order-complete:${order.id}`,
-            actorId: user.id,
-            metadata: { orderNumber: order.number },
-            lines: completionLines(order),
+            data: { ordersDone: { increment: 1 } },
           })
         }
         const updatedOrder = await tx.order.update({
@@ -147,6 +157,13 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     switch (body.action) {
       case 'pay': {
         if (role !== 'BUYER') throw new ApiError(403, 'Оплатить заказ может только покупатель')
+        // кнопка «оплатить через платформу» — только для маршрута А
+        if (order.paymentMethod !== 'PLATFORM') {
+          throw new ApiError(409, 'Этот заказ оплачивается напрямую кондитеру — оплата кнопкой через платформу недоступна')
+        }
+        if (order.paymentStatus !== 'UNPAID') {
+          throw new ApiError(409, 'Заказ уже оплачен')
+        }
         // идемпотентная оплата: повторный вызов не создаёт второе списание
         if (current === 'AWAITING_PAYMENT') {
           updated = await applyTransition('PAID', 'Оплата прошла, средства зарезервированы на защищённом счёте сделки')
@@ -154,6 +171,38 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
           updated = order // уже оплачен — возвращаем как есть
         }
         await notify(order.confectionerId, 'Заказ оплачен', `Заказ ${order.number} оплачен, можно приступать к работе.`, '/')
+        break
+      }
+      // ---------- Маршрут Б: кондитер подтверждает получение денег напрямую ----------
+      case 'confirm_direct_payment': {
+        if (role !== 'MASTER') throw new ApiError(403, 'Подтвердить получение оплаты может только кондитер')
+        if (!directConfirmAppliesToOrder(order as never)) {
+          throw new ApiError(409, 'Заказ не ждёт прямой оплаты или уже оплачен')
+        }
+        const confirmed = await db.$transaction(async (tx) => {
+          // атомарная защита от двойного подтверждения: paymentStatus UNPAID → PAID
+          const claimed = await tx.order.updateMany({
+            where: { id: order.id, status: 'AWAITING_PAYMENT', paymentStatus: 'UNPAID' },
+            data: { status: 'PAID', paymentStatus: 'PAID', paidAt: new Date() },
+          })
+          if (claimed.count === 0) throw new ApiError(409, 'Заказ уже оплачен')
+          await tx.directPaymentLog.create({
+            data: {
+              orderId: order.id,
+              method: order.paymentMethod, // DIRECT_BANK | DIRECT_CASH
+              amountKopecks: order.totalKopecks, // вся сумма уходит кондитеру напрямую
+              note: body.reason ?? null,
+              confirmedById: user.id,
+            },
+          })
+          return tx.order.update({
+            where: { id: order.id },
+            data: { events: { create: [{ status: 'PAID', actorRole: 'MASTER' as ActorRole, message: `Кондитер подтвердил получение ${order.paymentMethod === 'DIRECT_BANK' ? 'банковского перевода' : 'наличной оплаты'}` }] } },
+            include: { items: true, events: true, stages: true },
+          })
+        })
+        await notify(order.buyerId, 'Оплата подтверждена', `Кондитер подтвердил получение оплаты по заказу ${order.number}. Заказ в работе.`, `/orders/${order.id}`)
+        updated = confirmed
         break
       }
       case 'accept':
