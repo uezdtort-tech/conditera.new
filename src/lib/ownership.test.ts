@@ -68,6 +68,24 @@ const RULES: OwnershipRule[] = [
     owners: ['lib/pm/moment-events.ts'],
     title: 'PaymentRefund — claim факта возврата только через claimProviderRefund',
   },
+  {
+    // производный счётчик каталога (ревизия §10.6): единственный писатель — чекаут
+    pattern: /ordersCount:\s*\{/,
+    owners: ['app/api/orders/route.ts'],
+    title: 'Product.ordersCount — производное, писатель только чекаут',
+  },
+  {
+    // галерея товара — один контур записи (находка 1 ревизии): конструктор товаров
+    pattern: /imagesJson:\s*JSON/,
+    owners: ['app/api/confectioner/products/route.ts', 'scripts/seed.ts'],
+    title: 'Product.imagesJson — один контур записи (конструктор товаров)',
+  },
+  {
+    // рейтинг — производное (находка 3 ревизии): пересчёт только в транзакции отзыва
+    pattern: /ratingAvg:\s*Number/,
+    owners: ['app/api/orders/[id]/review/route.ts'],
+    title: 'ratingAvg/ratingCount — производное, пересчёт только в роуте отзыва',
+  },
 ]
 
 const relFiles = walk(SRC).map((p) => relative(join(SRC), p).replace(/\\/g, '/'))
